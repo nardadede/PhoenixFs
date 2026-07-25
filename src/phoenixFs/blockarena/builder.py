@@ -76,3 +76,4 @@ def place_extent(
     for value in range(len(extent_block) - 1):
         arena_block[start_slot + value] = extent_block[value]
     arena_block[start_slot + len(extent_block) - 1] = completed_extent
+
