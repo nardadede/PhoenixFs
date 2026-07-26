@@ -77,3 +77,47 @@ def place_extent(
         arena_block[start_slot + value] = extent_block[value]
     arena_block[start_slot + len(extent_block) - 1] = completed_extent
 
+def fill_free_slots(
+    arena_block: list[bytes],
+    occupied_slots: list[int],
+    distractor_blocks: list[bytes],
+) -> None:
+    """
+    Fill unoccupied arena slots with distractor blocks in physical order.
+
+    :param arena: Fixed-size block slots forming the arena.
+    :param occupied_slots: Slots already containing target file blocks.
+    :param distractor_blocks: Blocks to place into the remaining slots.
+    :return: None.
+    :raises ValueError: If the arena is invalid, an occupied slot is
+        repeated or outside the arena, the distractor count does not match
+        the free-slot count, or distractor block sizes are inconsistent.
+    """
+    if not arena_block:
+        raise ValueError("Arena must have a value.")
+    block_size = len(arena_block[0])
+    if block_size <= 0:
+        raise ValueError("Blok size must be a positive value")
+    for block in arena_block[1:]:
+        if block_size != len(block):
+            raise ValueError("All arena blocks must have the same size")
+    for occupied_slot in occupied_slots:
+        if occupied_slot < 0 or occupied_slot >= len(arena_block):
+            raise ValueError("Occupied slot is out of bounds")
+    if len(set(occupied_slots)) != len(occupied_slots):
+        raise ValueError("Occupied slot must be one time")
+    if len(arena_block) - len(occupied_slots) != len(distractor_blocks):
+        raise ValueError("Distractor block number not correct")
+    for distractor_block in distractor_blocks:
+        if len(distractor_block) != block_size:
+            raise ValueError("Block sizes must be equal")
+    free_slots: list[int] = []
+    counter: int = 0
+    for index in range(len(arena_block)):
+        if index not in occupied_slots:
+            free_slots.append(index)
+    for free_slot, distractor_block in zip(
+        free_slots,
+        distractor_blocks,
+    ):
+        arena_block[free_slot] = distractor_block
