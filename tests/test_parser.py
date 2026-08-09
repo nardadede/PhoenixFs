@@ -1,10 +1,15 @@
 import pytest
 
 from src.phoenixFs.jpeg.parser import (
+    find_scan_end,
     get_segment_end,
+    iter_header_segments,
+    read_marker_code,
     read_segment_length,
     read_segment_payload,
     read_sof0_dimensions,
+    read_sos_scan_start,
+    validate_baseline_jpeg_structure,
 )
 
 
@@ -28,6 +33,89 @@ def _build_sof0(
         + segment_length.to_bytes(2, byteorder="big")
         + payload
     )
+
+
+def _build_sos(
+    scan_component_count=3,
+    component_selectors=bytes.fromhex("01 00 02 11 03 11"),
+    scan_parameters=bytes.fromhex("00 3F 00"),
+):
+    payload = (
+        bytes([scan_component_count])
+        + component_selectors
+        + scan_parameters
+    )
+    segment_length = len(payload) + 2
+    return (
+        bytes.fromhex("FF DA")
+        + segment_length.to_bytes(2, byteorder="big")
+        + payload
+    )
+
+
+def _build_baseline_jpeg(
+    sof0=None,
+    sos=None,
+    scan_data=bytes.fromhex("11 22 33"),
+    end_marker=bytes.fromhex("FF D9"),
+    extra_header_segments=b"",
+):
+    if sof0 is None:
+        sof0 = _build_sof0()
+    if sos is None:
+        sos = _build_sos()
+
+    return (
+        bytes.fromhex("FF D8")
+        + bytes.fromhex("FF E0 00 02")
+        + bytes.fromhex("FF DB 00 02")
+        + sof0
+        + extra_header_segments
+        + bytes.fromhex("FF C4 00 02")
+        + sos
+        + scan_data
+        + end_marker
+    )
+
+
+def test_read_marker_code_returns_second_marker_byte():
+    assert read_marker_code(bytes.fromhex("FF C0"), 0) == 0xC0
+
+
+def test_read_marker_code_works_at_nonzero_offset():
+    data = bytes.fromhex("AA BB FF DB 00 43")
+
+    assert read_marker_code(data, 2) == 0xDB
+
+
+@pytest.mark.parametrize("marker_code", [0xD8, 0xD9])
+def test_read_marker_code_accepts_marker_without_length(marker_code):
+    assert read_marker_code(bytes([0xFF, marker_code]), 0) == marker_code
+
+
+def test_read_marker_code_rejects_negative_offset():
+    with pytest.raises(ValueError, match="non-negative"):
+        read_marker_code(bytes.fromhex("FF C0"), -1)
+
+
+@pytest.mark.parametrize(
+    ("data", "marker_offset"),
+    [(b"", 0), (bytes.fromhex("FF"), 0), (bytes.fromhex("AA FF"), 1)],
+)
+def test_read_marker_code_rejects_incomplete_marker(data, marker_offset):
+    with pytest.raises(EOFError, match="Incomplete JPEG marker"):
+        read_marker_code(data, marker_offset)
+
+
+def test_read_marker_code_rejects_missing_ff_prefix():
+    with pytest.raises(ValueError, match="Marker must start with 0xFF"):
+        read_marker_code(bytes.fromhex("00 C0"), 0)
+
+
+@pytest.mark.parametrize("marker_code", [0x00, 0xFF])
+def test_read_marker_code_rejects_invalid_code(marker_code):
+    with pytest.raises(ValueError, match="Invalid JPEG marker code"):
+        read_marker_code(bytes([0xFF, marker_code]), 0)
 
 
 def test_read_segment_length_reads_big_endian_value():
@@ -253,3 +341,330 @@ def test_read_sof0_dimensions_rejects_incomplete_segment():
 
     with pytest.raises(EOFError, match="JPEG segment is incomplete"):
         read_sof0_dimensions(data, 0)
+
+
+def test_iter_header_segments_yields_segments_through_sos():
+    data = bytes.fromhex(
+        "FF D8 "
+        "FF E0 00 02 "
+        "FF DB 00 02 "
+        "FF C0 00 02 "
+        "FF C4 00 02 "
+        "FF DA 00 02 "
+        "11 22 33"
+    )
+
+    assert list(iter_header_segments(data, 0)) == [
+        (2, 0xE0),
+        (6, 0xDB),
+        (10, 0xC0),
+        (14, 0xC4),
+        (18, 0xDA),
+    ]
+
+
+def test_iter_header_segments_works_at_nonzero_soi_offset():
+    data = bytes.fromhex("AA BB FF D8 FF E0 00 02 FF DA")
+
+    assert list(iter_header_segments(data, 2)) == [
+        (4, 0xE0),
+        (8, 0xDA),
+    ]
+
+
+def test_iter_header_segments_skips_marker_bytes_inside_payload():
+    data = bytes.fromhex(
+        "FF D8 "
+        "FF E0 00 06 AA FF C0 BB "
+        "FF DA"
+    )
+
+    assert list(iter_header_segments(data, 0)) == [
+        (2, 0xE0),
+        (10, 0xDA),
+    ]
+
+
+def test_iter_header_segments_yields_sos_once_and_ignores_scan_data():
+    data = bytes.fromhex("FF D8 FF DA 11 22 33 FF D9")
+
+    assert list(iter_header_segments(data, 0)) == [(2, 0xDA)]
+
+
+def test_iter_header_segments_rejects_missing_soi():
+    data = bytes.fromhex("FF E0 00 02 FF DA")
+
+    with pytest.raises(ValueError, match="Expected SOI"):
+        list(iter_header_segments(data, 0))
+
+
+def test_iter_header_segments_rejects_eoi_before_sos():
+    data = bytes.fromhex("FF D8 FF E0 00 02 FF D9")
+
+    with pytest.raises(ValueError, match="EOI marker found before SOS"):
+        list(iter_header_segments(data, 0))
+
+
+def test_iter_header_segments_rejects_incomplete_next_marker():
+    data = bytes.fromhex("FF D8 FF")
+
+    with pytest.raises(EOFError, match="Incomplete JPEG marker"):
+        list(iter_header_segments(data, 0))
+
+
+def test_iter_header_segments_rejects_incomplete_header_segment():
+    data = bytes.fromhex("FF D8 FF DB 00 43")
+
+    with pytest.raises(EOFError, match="JPEG segment is incomplete"):
+        list(iter_header_segments(data, 0))
+
+
+def test_read_sos_scan_start_returns_position_after_sos():
+    data = _build_sos() + bytes.fromhex("11 22 33")
+
+    assert read_sos_scan_start(data, 0) == 14
+
+
+def test_read_sos_scan_start_accepts_one_component():
+    data = _build_sos(
+        scan_component_count=1,
+        component_selectors=bytes.fromhex("01 00"),
+    )
+
+    assert read_sos_scan_start(data, 0) == 10
+
+
+def test_read_sos_scan_start_works_at_nonzero_offset():
+    prefix = bytes.fromhex("AA BB")
+    data = prefix + _build_sos()
+
+    assert read_sos_scan_start(data, len(prefix)) == 16
+
+
+def test_read_sos_scan_start_rejects_non_sos_marker():
+    sos = _build_sos()
+    data = bytes.fromhex("FF C0") + sos[2:]
+
+    with pytest.raises(ValueError, match="not a SOS segment"):
+        read_sos_scan_start(data, 0)
+
+
+def test_read_sos_scan_start_rejects_short_payload():
+    data = bytes.fromhex("FF DA 00 07 01 01 00 00 3F")
+
+    with pytest.raises(ValueError, match="payload is too short"):
+        read_sos_scan_start(data, 0)
+
+
+def test_read_sos_scan_start_rejects_zero_components():
+    data = _build_sos(
+        scan_component_count=0,
+        component_selectors=bytes.fromhex("00 00"),
+    )
+
+    with pytest.raises(ValueError, match="at least one scan component"):
+        read_sos_scan_start(data, 0)
+
+
+def test_read_sos_scan_start_rejects_component_length_mismatch():
+    data = _build_sos(
+        scan_component_count=3,
+        component_selectors=bytes.fromhex("01 00"),
+    )
+
+    with pytest.raises(ValueError, match="does not match component count"):
+        read_sos_scan_start(data, 0)
+
+
+@pytest.mark.parametrize(
+    "scan_parameters",
+    [
+        bytes.fromhex("01 3F 00"),
+        bytes.fromhex("00 3E 00"),
+        bytes.fromhex("00 3F 10"),
+    ],
+)
+def test_read_sos_scan_start_rejects_non_baseline_parameters(
+    scan_parameters,
+):
+    data = _build_sos(scan_parameters=scan_parameters)
+
+    with pytest.raises(ValueError, match="Only baseline sequential"):
+        read_sos_scan_start(data, 0)
+
+
+def test_read_sos_scan_start_rejects_incomplete_segment():
+    data = _build_sos()[:-1]
+
+    with pytest.raises(EOFError, match="JPEG segment is incomplete"):
+        read_sos_scan_start(data, 0)
+
+
+def test_find_scan_end_returns_eoi_marker_offset():
+    data = bytes.fromhex("11 22 33 FF D9")
+
+    assert find_scan_end(data, 0) == 3
+
+
+def test_find_scan_end_works_at_nonzero_scan_start():
+    data = bytes.fromhex("AA FF D9 11 22 FF D9")
+
+    assert find_scan_end(data, 3) == 5
+
+
+def test_find_scan_end_accepts_marker_immediately_at_scan_start():
+    data = bytes.fromhex("FF D9")
+
+    assert find_scan_end(data, 0) == 0
+
+
+def test_find_scan_end_skips_stuffed_ff_byte():
+    data = bytes.fromhex("11 FF 00 22 FF D9")
+
+    assert find_scan_end(data, 0) == 4
+
+
+@pytest.mark.parametrize("restart_code", range(0xD0, 0xD8))
+def test_find_scan_end_skips_restart_markers(restart_code):
+    data = bytes([0x11, 0xFF, restart_code, 0x22, 0xFF, 0xD9])
+
+    assert find_scan_end(data, 0) == 4
+
+
+@pytest.mark.parametrize("marker_code", [0xD8, 0xD9, 0xC4])
+def test_find_scan_end_does_not_skip_real_marker(marker_code):
+    data = bytes([0x11, 0xFF, marker_code])
+
+    assert find_scan_end(data, 0) == 1
+
+
+def test_find_scan_end_skips_fill_bytes_but_returns_final_ff():
+    data = bytes.fromhex("11 FF FF FF D9")
+
+    assert find_scan_end(data, 0) == 3
+
+
+@pytest.mark.parametrize("scan_start", [-1, 5])
+def test_find_scan_end_rejects_out_of_bounds_start(scan_start):
+    data = bytes.fromhex("11 22 FF D9")
+
+    with pytest.raises(ValueError, match="Scan start is out of bounds"):
+        find_scan_end(data, scan_start)
+
+
+def test_find_scan_end_rejects_incomplete_marker_at_end():
+    data = bytes.fromhex("11 22 FF")
+
+    with pytest.raises(EOFError, match="Incomplete marker"):
+        find_scan_end(data, 0)
+
+
+@pytest.mark.parametrize(
+    ("data", "scan_start"),
+    [(bytes.fromhex("11 22 33"), 0), (b"", 0), (bytes.fromhex("FF 00"), 0)],
+)
+def test_find_scan_end_rejects_scan_without_following_marker(
+    data,
+    scan_start,
+):
+    with pytest.raises(EOFError, match="scan end marker was not found"):
+        find_scan_end(data, scan_start)
+
+
+def test_validate_baseline_jpeg_structure_accepts_valid_structure():
+    data = _build_baseline_jpeg()
+
+    assert validate_baseline_jpeg_structure(data, 0) is True
+
+
+def test_validate_baseline_jpeg_structure_works_at_nonzero_soi_offset():
+    prefix = bytes.fromhex("AA BB CC")
+    data = prefix + _build_baseline_jpeg()
+
+    assert validate_baseline_jpeg_structure(data, len(prefix)) is True
+
+
+def test_validate_baseline_jpeg_structure_accepts_scan_escapes():
+    scan_data = bytes.fromhex(
+        "11 FF 00 22 FF D0 33 FF D7 44 FF"
+    )
+    data = _build_baseline_jpeg(scan_data=scan_data)
+
+    assert validate_baseline_jpeg_structure(data, 0) is True
+
+
+@pytest.mark.parametrize("soi_offset", [-1, 1, 10_000])
+def test_validate_baseline_jpeg_structure_rejects_invalid_soi_offset(
+    soi_offset,
+):
+    data = _build_baseline_jpeg()
+
+    assert validate_baseline_jpeg_structure(data, soi_offset) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_missing_sof0():
+    data = _build_baseline_jpeg(sof0=bytes.fromhex("FF E1 00 02"))
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_duplicate_sof0():
+    data = _build_baseline_jpeg(
+        extra_header_segments=_build_sof0(width=640, height=480),
+    )
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_progressive_frame():
+    progressive = bytes.fromhex("FF C2") + _build_sof0()[2:]
+    data = _build_baseline_jpeg(extra_header_segments=progressive)
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_invalid_sof0():
+    data = _build_baseline_jpeg(sof0=_build_sof0(width=0))
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_eoi_before_sos():
+    data = (
+        bytes.fromhex("FF D8")
+        + _build_sof0()
+        + bytes.fromhex("FF D9")
+    )
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_invalid_sos():
+    invalid_sos = _build_sos(
+        scan_parameters=bytes.fromhex("01 3F 00"),
+    )
+    data = _build_baseline_jpeg(sos=invalid_sos)
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_second_scan():
+    data = _build_baseline_jpeg(end_marker=bytes.fromhex("FF DA"))
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+@pytest.mark.parametrize(
+    "end_marker",
+    [b"", bytes.fromhex("FF")],
+)
+def test_validate_baseline_jpeg_structure_rejects_missing_eoi(end_marker):
+    data = _build_baseline_jpeg(end_marker=end_marker)
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_incomplete_header():
+    data = bytes.fromhex("FF D8 FF DB 00 43")
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
