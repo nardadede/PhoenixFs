@@ -4,13 +4,47 @@ from src.phoenixFs.jpeg.parser import (
     find_scan_end,
     get_segment_end,
     iter_header_segments,
+    read_dht_table_ids,
+    read_dqt_table_ids,
     read_marker_code,
     read_segment_length,
     read_segment_payload,
+    read_sof0_component_ids,
     read_sof0_dimensions,
+    read_sos_component_ids,
     read_sos_scan_start,
     validate_baseline_jpeg_structure,
 )
+
+
+def _build_dqt(table_ids=(0, 1), table_value=1):
+    payload = b"".join(
+        bytes([table_id]) + bytes([table_value]) * 64
+        for table_id in table_ids
+    )
+    segment_length = len(payload) + 2
+    return (
+        bytes.fromhex("FF DB")
+        + segment_length.to_bytes(2, byteorder="big")
+        + payload
+    )
+
+
+def _build_dht(table_ids=((0, 0), (1, 0), (0, 1), (1, 1))):
+    tables = []
+    for table_class, table_id in table_ids:
+        table_info = bytes([(table_class << 4) | table_id])
+        code_counts = bytes([1]) + bytes(15)
+        symbols = bytes([0])
+        tables.append(table_info + code_counts + symbols)
+
+    payload = b"".join(tables)
+    segment_length = len(payload) + 2
+    return (
+        bytes.fromhex("FF C4")
+        + segment_length.to_bytes(2, byteorder="big")
+        + payload
+    )
 
 
 def _build_sof0(
@@ -54,12 +88,18 @@ def _build_sos(
 
 
 def _build_baseline_jpeg(
+    dqt=None,
+    dht=None,
     sof0=None,
     sos=None,
     scan_data=bytes.fromhex("11 22 33"),
     end_marker=bytes.fromhex("FF D9"),
     extra_header_segments=b"",
 ):
+    if dqt is None:
+        dqt = _build_dqt()
+    if dht is None:
+        dht = _build_dht()
     if sof0 is None:
         sof0 = _build_sof0()
     if sos is None:
@@ -68,14 +108,99 @@ def _build_baseline_jpeg(
     return (
         bytes.fromhex("FF D8")
         + bytes.fromhex("FF E0 00 02")
-        + bytes.fromhex("FF DB 00 02")
+        + dqt
         + sof0
         + extra_header_segments
-        + bytes.fromhex("FF C4 00 02")
+        + dht
         + sos
         + scan_data
         + end_marker
     )
+
+
+def test_read_dqt_table_ids_returns_all_defined_tables():
+    assert read_dqt_table_ids(_build_dqt(table_ids=(0, 1)), 0) == {0, 1}
+
+
+def test_read_dqt_table_ids_rejects_empty_payload():
+    with pytest.raises(ValueError, match="at least one table"):
+        read_dqt_table_ids(bytes.fromhex("FF DB 00 02"), 0)
+
+
+@pytest.mark.parametrize("table_info", [0x10, 0x04])
+def test_read_dqt_table_ids_rejects_unsupported_table_info(table_info):
+    segment = _build_dqt(table_ids=(0,))
+    data = segment[:4] + bytes([table_info]) + segment[5:]
+
+    with pytest.raises(ValueError):
+        read_dqt_table_ids(data, 0)
+
+
+def test_read_dqt_table_ids_rejects_incomplete_table_data():
+    data = bytes.fromhex("FF DB 00 04 00 01")
+
+    with pytest.raises(ValueError, match="table data is incomplete"):
+        read_dqt_table_ids(data, 0)
+
+
+def test_read_dqt_table_ids_rejects_zero_table_value():
+    data = _build_dqt(table_ids=(0,), table_value=0)
+
+    with pytest.raises(ValueError, match="greater than zero"):
+        read_dqt_table_ids(data, 0)
+
+
+def test_read_dht_table_ids_returns_all_defined_tables():
+    expected = {(0, 0), (1, 0), (0, 1), (1, 1)}
+
+    assert read_dht_table_ids(_build_dht(), 0) == expected
+
+
+def test_read_dht_table_ids_rejects_empty_payload():
+    with pytest.raises(ValueError, match="at least one table"):
+        read_dht_table_ids(bytes.fromhex("FF C4 00 02"), 0)
+
+
+@pytest.mark.parametrize("table_ids", [((2, 0),), ((0, 4),)])
+def test_read_dht_table_ids_rejects_invalid_table_info(table_ids):
+    with pytest.raises(ValueError):
+        read_dht_table_ids(_build_dht(table_ids=table_ids), 0)
+
+
+def test_read_dht_table_ids_rejects_incomplete_counts():
+    data = bytes.fromhex("FF C4 00 08 00 01 00 00 00 00")
+
+    with pytest.raises(ValueError, match="counts are incomplete"):
+        read_dht_table_ids(data, 0)
+
+
+def test_read_dht_table_ids_rejects_table_without_symbols():
+    payload = bytes([0]) + bytes(16)
+    data = bytes.fromhex("FF C4 00 13") + payload
+
+    with pytest.raises(ValueError, match="at least one symbol"):
+        read_dht_table_ids(data, 0)
+
+
+def test_read_dht_table_ids_rejects_incomplete_symbols():
+    payload = bytes([0, 2]) + bytes(15) + bytes([0])
+    data = bytes.fromhex("FF C4 00 14") + payload
+
+    with pytest.raises(ValueError, match="symbol data is incomplete"):
+        read_dht_table_ids(data, 0)
+
+
+def test_read_dht_table_ids_rejects_oversubscribed_codes():
+    payload = bytes([0, 3]) + bytes(15) + bytes([0, 1, 2])
+    segment_length = len(payload) + 2
+    data = (
+        bytes.fromhex("FF C4")
+        + segment_length.to_bytes(2, byteorder="big")
+        + payload
+    )
+
+    with pytest.raises(ValueError, match="oversubscribed"):
+        read_dht_table_ids(data, 0)
 
 
 def test_read_marker_code_returns_second_marker_byte():
@@ -343,6 +468,29 @@ def test_read_sof0_dimensions_rejects_incomplete_segment():
         read_sof0_dimensions(data, 0)
 
 
+def test_read_sof0_component_ids_returns_frame_order():
+    assert read_sof0_component_ids(_build_sof0(), 0) == (1, 2, 3)
+
+
+def test_read_sof0_component_ids_accepts_custom_identifiers():
+    data = _build_sof0(
+        component_count=2,
+        components=bytes.fromhex("07 22 00 09 11 01"),
+    )
+
+    assert read_sof0_component_ids(data, 0) == (7, 9)
+
+
+def test_read_sof0_component_ids_rejects_duplicates():
+    data = _build_sof0(
+        component_count=3,
+        components=bytes.fromhex("01 22 00 01 11 01 03 11 01"),
+    )
+
+    with pytest.raises(ValueError, match="identifiers must be unique"):
+        read_sof0_component_ids(data, 0)
+
+
 def test_iter_header_segments_yields_segments_through_sos():
     data = bytes.fromhex(
         "FF D8 "
@@ -500,6 +648,27 @@ def test_read_sos_scan_start_rejects_incomplete_segment():
         read_sos_scan_start(data, 0)
 
 
+def test_read_sos_component_ids_returns_scan_order():
+    assert read_sos_component_ids(_build_sos(), 0) == (1, 2, 3)
+
+
+def test_read_sos_component_ids_accepts_reordered_identifiers():
+    data = _build_sos(
+        component_selectors=bytes.fromhex("03 11 01 00 02 11"),
+    )
+
+    assert read_sos_component_ids(data, 0) == (3, 1, 2)
+
+
+def test_read_sos_component_ids_rejects_duplicates():
+    data = _build_sos(
+        component_selectors=bytes.fromhex("01 00 01 11 03 11"),
+    )
+
+    with pytest.raises(ValueError, match="selectors must be unique"):
+        read_sos_component_ids(data, 0)
+
+
 def test_find_scan_end_returns_eoi_marker_offset():
     data = bytes.fromhex("11 22 33 FF D9")
 
@@ -608,6 +777,38 @@ def test_validate_baseline_jpeg_structure_rejects_missing_sof0():
     assert validate_baseline_jpeg_structure(data, 0) is False
 
 
+@pytest.mark.parametrize(
+    ("dqt", "dht"),
+    [
+        (b"", _build_dht()),
+        (_build_dqt(), b""),
+        (bytes.fromhex("FF DB 00 02"), _build_dht()),
+        (_build_dqt(), bytes.fromhex("FF C4 00 02")),
+    ],
+)
+def test_validate_baseline_jpeg_structure_rejects_missing_or_empty_tables(
+    dqt,
+    dht,
+):
+    data = _build_baseline_jpeg(dqt=dqt, dht=dht)
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_undefined_dqt_reference():
+    data = _build_baseline_jpeg(dqt=_build_dqt(table_ids=(0,)))
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_undefined_dht_reference():
+    data = _build_baseline_jpeg(
+        dht=_build_dht(table_ids=((0, 0), (1, 0))),
+    )
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
 def test_validate_baseline_jpeg_structure_rejects_duplicate_sof0():
     data = _build_baseline_jpeg(
         extra_header_segments=_build_sof0(width=640, height=480),
@@ -621,6 +822,71 @@ def test_validate_baseline_jpeg_structure_rejects_progressive_frame():
     data = _build_baseline_jpeg(extra_header_segments=progressive)
 
     assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+@pytest.mark.parametrize(
+    "sof_code",
+    [
+        0xC1,
+        0xC2,
+        0xC3,
+        0xC5,
+        0xC6,
+        0xC7,
+        0xC9,
+        0xCA,
+        0xCB,
+        0xCD,
+        0xCE,
+        0xCF,
+    ],
+)
+def test_validate_baseline_jpeg_structure_rejects_unsupported_sof(
+    sof_code,
+):
+    unsupported_sof = bytes([0xFF, sof_code]) + _build_sof0()[2:]
+    data = _build_baseline_jpeg(
+        extra_header_segments=unsupported_sof,
+    )
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_component_count_mismatch():
+    sos = _build_sos(
+        scan_component_count=1,
+        component_selectors=bytes.fromhex("01 00"),
+    )
+    data = _build_baseline_jpeg(sos=sos)
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_component_id_mismatch():
+    sos = _build_sos(
+        component_selectors=bytes.fromhex("01 00 02 11 04 11"),
+    )
+    data = _build_baseline_jpeg(sos=sos)
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_rejects_duplicate_scan_component():
+    sos = _build_sos(
+        component_selectors=bytes.fromhex("01 00 01 11 03 11"),
+    )
+    data = _build_baseline_jpeg(sos=sos)
+
+    assert validate_baseline_jpeg_structure(data, 0) is False
+
+
+def test_validate_baseline_jpeg_structure_accepts_reordered_components():
+    sos = _build_sos(
+        component_selectors=bytes.fromhex("03 11 01 00 02 11"),
+    )
+    data = _build_baseline_jpeg(sos=sos)
+
+    assert validate_baseline_jpeg_structure(data, 0) is True
 
 
 def test_validate_baseline_jpeg_structure_rejects_invalid_sof0():

@@ -1,5 +1,24 @@
 from collections.abc import Iterator
 
+
+SOF_MARKER_CODES = frozenset(
+    {
+        0xC0,
+        0xC1,
+        0xC2,
+        0xC3,
+        0xC5,
+        0xC6,
+        0xC7,
+        0xC9,
+        0xCA,
+        0xCB,
+        0xCD,
+        0xCE,
+        0xCF,
+    }
+)
+
 def read_marker_code(
     data: bytes,
     marker_offset: int,
@@ -89,6 +108,119 @@ def read_segment_payload(
     payload_start = marker_offset + 4
     return data[payload_start:segment_end]
 
+
+def read_dqt_table_ids(
+    data: bytes,
+    marker_offset: int,
+) -> set[int]:
+    """
+    Read and validate 8-bit quantization tables from a DQT segment.
+
+    :param data: Bytes containing the complete DQT segment.
+    :param marker_offset: Index where the FF DB DQT marker begins.
+    :return: Quantization table identifiers defined by the segment.
+    :raises ValueError: If the marker or DQT payload is invalid.
+    :raises EOFError: If the complete DQT segment is unavailable.
+    """
+    marker_code = read_marker_code(data, marker_offset)
+    if marker_code != 0xDB:
+        raise ValueError("Marker is not a DQT segment")
+
+    payload = read_segment_payload(data, marker_offset)
+    if not payload:
+        raise ValueError("DQT payload must define at least one table")
+
+    table_ids: set[int] = set()
+    payload_offset = 0
+
+    while payload_offset < len(payload):
+        table_info = payload[payload_offset]
+        payload_offset += 1
+
+        precision = table_info >> 4
+        table_id = table_info & 0x0F
+
+        if precision != 0:
+            raise ValueError("Only 8-bit DQT tables are supported")
+        if table_id > 3:
+            raise ValueError("DQT table identifier must be between 0 and 3")
+
+        table_end = payload_offset + 64
+        if table_end > len(payload):
+            raise ValueError("DQT table data is incomplete")
+
+        table_values = payload[payload_offset:table_end]
+        if 0 in table_values:
+            raise ValueError("DQT table values must be greater than zero")
+
+        table_ids.add(table_id)
+        payload_offset = table_end
+
+    return table_ids
+
+
+def read_dht_table_ids(
+    data: bytes,
+    marker_offset: int,
+) -> set[tuple[int, int]]:
+    """
+    Read and validate Huffman tables from a DHT segment.
+
+    :param data: Bytes containing the complete DHT segment.
+    :param marker_offset: Index where the FF C4 DHT marker begins.
+    :return: Pairs containing (table_class, table_id).
+    :raises ValueError: If the marker or DHT payload is invalid.
+    :raises EOFError: If the complete DHT segment is unavailable.
+    """
+    marker_code = read_marker_code(data, marker_offset)
+    if marker_code != 0xC4:
+        raise ValueError("Marker is not a DHT segment")
+
+    payload = read_segment_payload(data, marker_offset)
+    if not payload:
+        raise ValueError("DHT payload must define at least one table")
+
+    table_ids: set[tuple[int, int]] = set()
+    payload_offset = 0
+
+    while payload_offset < len(payload):
+        table_info = payload[payload_offset]
+        payload_offset += 1
+
+        table_class = table_info >> 4
+        table_id = table_info & 0x0F
+
+        if table_class not in (0, 1):
+            raise ValueError("DHT table class must be DC or AC")
+        if table_id > 3:
+            raise ValueError("DHT table identifier must be between 0 and 3")
+
+        counts_end = payload_offset + 16
+        if counts_end > len(payload):
+            raise ValueError("DHT code-length counts are incomplete")
+
+        code_counts = payload[payload_offset:counts_end]
+        symbol_count = sum(code_counts)
+        if symbol_count == 0:
+            raise ValueError("DHT table must contain at least one symbol")
+        if symbol_count > 256:
+            raise ValueError("DHT table contains too many symbols")
+
+        available_codes = 1
+        for code_count in code_counts:
+            available_codes = available_codes * 2 - code_count
+            if available_codes < 0:
+                raise ValueError("DHT code lengths are oversubscribed")
+
+        symbols_end = counts_end + symbol_count
+        if symbols_end > len(payload):
+            raise ValueError("DHT symbol data is incomplete")
+
+        table_ids.add((table_class, table_id))
+        payload_offset = symbols_end
+
+    return table_ids
+
 def read_sof0_dimensions(
     data: bytes,
     marker_offset: int,
@@ -124,6 +256,64 @@ def read_sof0_dimensions(
             "SOF0 payload length does not match component count"
         )
     return width, height
+
+
+def read_sof0_component_ids(
+    data: bytes,
+    marker_offset: int,
+) -> tuple[int, ...]:
+    """
+    Read component identifiers from a baseline JPEG SOF0 segment.
+
+    :param data: Bytes containing the complete SOF0 segment.
+    :param marker_offset: Index where the FF C0 SOF0 marker begins.
+    :return: Component identifiers in frame order.
+    :raises ValueError: If SOF0 fields or component identifiers are invalid.
+    :raises EOFError: If the complete SOF0 segment is unavailable.
+    """
+    read_sof0_dimensions(data, marker_offset)
+    payload = read_segment_payload(data, marker_offset)
+    component_count = payload[5]
+    component_ids: list[int] = []
+
+    for component_index in range(component_count):
+        component_start = 6 + component_index * 3
+        component_id = payload[component_start]
+        if component_id in component_ids:
+            raise ValueError("SOF0 component identifiers must be unique")
+        component_ids.append(component_id)
+
+    return tuple(component_ids)
+
+
+def read_sof0_quantization_table_ids(
+    data: bytes,
+    marker_offset: int,
+) -> set[int]:
+    """
+    Read quantization table identifiers referenced by a SOF0 segment.
+
+    :param data: Bytes containing the complete SOF0 segment.
+    :param marker_offset: Index where the FF C0 SOF0 marker begins.
+    :return: Quantization table identifiers referenced by frame components.
+    :raises ValueError: If SOF0 fields or table identifiers are invalid.
+    :raises EOFError: If the complete SOF0 segment is unavailable.
+    """
+    read_sof0_dimensions(data, marker_offset)
+    payload = read_segment_payload(data, marker_offset)
+    component_count = payload[5]
+    table_ids: set[int] = set()
+
+    for component_index in range(component_count):
+        component_start = 6 + component_index * 3
+        table_id = payload[component_start + 2]
+        if table_id > 3:
+            raise ValueError(
+                "SOF0 quantization table identifier must be between 0 and 3"
+            )
+        table_ids.add(table_id)
+
+    return table_ids
 
 def iter_header_segments(
     data: bytes,
@@ -184,6 +374,69 @@ def read_sos_scan_start(
     return get_segment_end(data, sos_offset)
 
 
+def read_sos_component_ids(
+    data: bytes,
+    sos_offset: int,
+) -> tuple[int, ...]:
+    """
+    Read component selectors from a baseline JPEG SOS segment.
+
+    :param data: Bytes containing the complete SOS segment.
+    :param sos_offset: Index where the FF DA SOS marker begins.
+    :return: Component identifiers in scan order.
+    :raises ValueError: If SOS fields or component identifiers are invalid.
+    :raises EOFError: If the complete SOS segment is unavailable.
+    """
+    read_sos_scan_start(data, sos_offset)
+    payload = read_segment_payload(data, sos_offset)
+    component_count = payload[0]
+    component_ids: list[int] = []
+
+    for component_index in range(component_count):
+        component_start = 1 + component_index * 2
+        component_id = payload[component_start]
+        if component_id in component_ids:
+            raise ValueError("SOS component selectors must be unique")
+        component_ids.append(component_id)
+
+    return tuple(component_ids)
+
+
+def read_sos_huffman_table_ids(
+    data: bytes,
+    sos_offset: int,
+) -> set[tuple[int, int]]:
+    """
+    Read Huffman table identifiers referenced by a baseline SOS segment.
+
+    :param data: Bytes containing the complete SOS segment.
+    :param sos_offset: Index where the FF DA SOS marker begins.
+    :return: Pairs containing referenced (table_class, table_id) values.
+    :raises ValueError: If SOS fields or table identifiers are invalid.
+    :raises EOFError: If the complete SOS segment is unavailable.
+    """
+    read_sos_scan_start(data, sos_offset)
+    payload = read_segment_payload(data, sos_offset)
+    component_count = payload[0]
+    table_ids: set[tuple[int, int]] = set()
+
+    for component_index in range(component_count):
+        component_start = 1 + component_index * 2
+        table_selector = payload[component_start + 1]
+        dc_table_id = table_selector >> 4
+        ac_table_id = table_selector & 0x0F
+
+        if dc_table_id > 3 or ac_table_id > 3:
+            raise ValueError(
+                "SOS Huffman table identifiers must be between 0 and 3"
+            )
+
+        table_ids.add((0, dc_table_id))
+        table_ids.add((1, ac_table_id))
+
+    return table_ids
+
+
 def find_scan_end(
     data: bytes,
     scan_start: int,
@@ -232,19 +485,59 @@ def validate_baseline_jpeg_structure(
     """
     sos_offset: int | None = None
     sof0_found = False
+    sof0_component_ids: tuple[int, ...] | None = None
+    defined_dqt_ids: set[int] = set()
+    referenced_dqt_ids: set[int] = set()
+    defined_dht_ids: set[tuple[int, int]] = set()
     try:
         for marker_offset, marker_code in iter_header_segments(data, soi_offset):
-                if marker_code == 0xC0:
-                    if sof0_found is True:
-                        return False
-                    read_sof0_dimensions(data, marker_offset)
-                    sof0_found = True
-                if marker_code == 0xC2:
+            if marker_code == 0xDB:
+                defined_dqt_ids.update(
+                    read_dqt_table_ids(data, marker_offset)
+                )
+            if marker_code == 0xC4:
+                defined_dht_ids.update(
+                    read_dht_table_ids(data, marker_offset)
+                )
+            if marker_code == 0xC0:
+                if sof0_found is True:
                     return False
-                if marker_code == 0xDA:
-                    sos_offset = marker_offset
-        if sos_offset is None or sof0_found is False:
+                sof0_component_ids = read_sof0_component_ids(
+                    data,
+                    marker_offset,
+                )
+                referenced_dqt_ids.update(
+                    read_sof0_quantization_table_ids(data, marker_offset)
+                )
+                sof0_found = True
+            if marker_code in SOF_MARKER_CODES and marker_code != 0xC0:
+                return False
+            if marker_code == 0xDA:
+                sos_offset = marker_offset
+        if (
+            sos_offset is None
+            or sof0_found is False
+            or sof0_component_ids is None
+        ):
             return False
+        if not defined_dqt_ids or not referenced_dqt_ids.issubset(
+            defined_dqt_ids
+        ):
+            return False
+        if not defined_dht_ids:
+            return False
+
+        sos_component_ids = read_sos_component_ids(data, sos_offset)
+        if (
+            len(sos_component_ids) != len(sof0_component_ids)
+            or set(sos_component_ids) != set(sof0_component_ids)
+        ):
+            return False
+
+        referenced_dht_ids = read_sos_huffman_table_ids(data, sos_offset)
+        if not referenced_dht_ids.issubset(defined_dht_ids):
+            return False
+
         scan_start = read_sos_scan_start(data, sos_offset)
         scan_end = find_scan_end(data, scan_start)
         if read_marker_code(data, scan_end) != 0xD9:
