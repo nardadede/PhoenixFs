@@ -5,6 +5,7 @@ from src.phoenixFs.jpeg.parser import (
     find_scan_end,
     get_segment_end,
     iter_header_segments,
+    parse_baseline_jpeg,
     read_dht_table_ids,
     read_dqt_table_ids,
     read_marker_code,
@@ -778,6 +779,56 @@ def test_validate_baseline_jpeg_structure_accepts_valid_structure():
     data = _build_baseline_jpeg()
 
     assert validate_baseline_jpeg_structure(data, 0) is True
+
+
+def test_parse_baseline_jpeg_returns_validated_metadata_and_boundaries():
+    data = _build_baseline_jpeg()
+    sof0_offset = data.index(bytes.fromhex("FF C0"))
+    sos_offset = data.index(bytes.fromhex("FF DA"))
+
+    jpeg_info = parse_baseline_jpeg(data, 0)
+
+    assert jpeg_info.soi_offset == 0
+    assert jpeg_info.sof0_offset == sof0_offset
+    assert jpeg_info.sos_offset == sos_offset
+    assert jpeg_info.scan_start == get_segment_end(data, sos_offset)
+    assert jpeg_info.scan_end == len(data) - 2
+    assert jpeg_info.eoi_offset == len(data) - 2
+    assert jpeg_info.jpeg_end_exclusive == len(data)
+    assert (jpeg_info.width, jpeg_info.height) == (1920, 1080)
+    assert jpeg_info.component_ids == (1, 2, 3)
+    assert jpeg_info.defined_dqt_ids == frozenset({0, 1})
+    assert jpeg_info.referenced_dqt_ids == frozenset({0, 1})
+    assert jpeg_info.defined_dht_ids == frozenset(
+        {(0, 0), (1, 0), (0, 1), (1, 1)}
+    )
+    assert jpeg_info.referenced_dht_ids == jpeg_info.defined_dht_ids
+
+
+def test_parse_baseline_jpeg_preserves_absolute_offsets():
+    prefix = bytes.fromhex("AA BB CC")
+    data = prefix + _build_baseline_jpeg()
+
+    jpeg_info = parse_baseline_jpeg(data, len(prefix))
+
+    assert jpeg_info.soi_offset == len(prefix)
+    assert jpeg_info.sof0_offset == data.index(bytes.fromhex("FF C0"))
+    assert jpeg_info.sos_offset == data.index(bytes.fromhex("FF DA"))
+    assert jpeg_info.jpeg_end_exclusive == len(data)
+
+
+def test_parse_baseline_jpeg_raises_value_error_for_invalid_structure():
+    data = _build_baseline_jpeg(dqt=_build_dqt(table_ids=(0,)))
+
+    with pytest.raises(ValueError, match="undefined DQT"):
+        parse_baseline_jpeg(data, 0)
+
+
+def test_parse_baseline_jpeg_raises_eof_error_for_truncated_data():
+    data = _build_baseline_jpeg(end_marker=b"")
+
+    with pytest.raises(EOFError, match="scan end marker was not found"):
+        parse_baseline_jpeg(data, 0)
 
 
 def test_validate_baseline_jpeg_structure_works_at_nonzero_soi_offset():

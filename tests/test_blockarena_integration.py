@@ -1,3 +1,5 @@
+import base64
+
 from src.phoenixFs.blockarena.builder import (
     create_empty_arena,
     fill_free_slots,
@@ -16,18 +18,34 @@ from src.phoenixFs.blockarena.oracle import reassemble_from_slots
 from src.phoenixFs.blockarena.storage import load_arena, save_arena
 from src.phoenixFs.core.hashing import sha256_file
 from src.phoenixFs.jpeg.markers import find_eoi, find_soi
+from src.phoenixFs.jpeg.parser import parse_baseline_jpeg
+
+
+REAL_BASELINE_JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsN"
+    "DhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQU"
+    "FBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAIAAgDASIAAhEBAxEB/8QA"
+    "HwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIh"
+    "MUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVW"
+    "V1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXG"
+    "x8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQF"
+    "BgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAV"
+    "YnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOE"
+    "hYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq"
+    "8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDg/gz+yl/qP9D9P4aKKK9/A1JexR6PAvGOcf2NT/e/1b1P/9k="
+)
 
 
 def test_blockarena_oracle_reassembles_source_exactly(tmp_path):
-    source_data = b"\xff\xd8ABCDEFGHIJKLMN\xff\xd9"
-    block_size = 4
+    source_data = REAL_BASELINE_JPEG
+    block_size = 128
 
     blocks = split_into_blocks(source_data, block_size)
-    extents = group_into_extents(blocks, [2, 2, 1])
+    extents = group_into_extents(blocks, [2, 2, 2])
 
-    arena = create_empty_arena(block_count=9, block_size=block_size)
-    start_slots = [1, 5, 3]
-    correct_order = [1, 2, 5, 6, 3]
+    arena = create_empty_arena(block_count=10, block_size=block_size)
+    start_slots = [1, 5, 8]
+    correct_order = [1, 2, 5, 6, 8, 9]
 
     for extent, start_slot in zip(extents, start_slots):
         place_extent(arena, extent, start_slot)
@@ -35,7 +53,12 @@ def test_blockarena_oracle_reassembles_source_exactly(tmp_path):
     fill_free_slots(
         arena_block=arena,
         occupied_slots=correct_order,
-        distractor_blocks=[b"ZIP!", b"PNG!", b"RNDM", b"NOPE"],
+        distractor_blocks=[
+            b"ZIP!" * 32,
+            b"PNG!" * 32,
+            b"RNDM" * 32,
+            b"NOPE" * 32,
+        ],
     )
 
     manifest = create_manifest(
@@ -68,9 +91,14 @@ def test_blockarena_oracle_reassembles_source_exactly(tmp_path):
     recovered_path.write_bytes(recovered_data)
 
     physical_order_data = b"".join(loaded_arena)[:len(source_data)]
+    source_jpeg_info = parse_baseline_jpeg(source_data, 0)
+    recovered_jpeg_info = parse_baseline_jpeg(recovered_data, 0)
 
     assert physical_order_data != source_data
     assert recovered_data == source_data
+    assert recovered_jpeg_info == source_jpeg_info
+    assert (recovered_jpeg_info.width, recovered_jpeg_info.height) == (8, 8)
+    assert recovered_jpeg_info.jpeg_end_exclusive == len(recovered_data)
     assert find_soi(recovered_data) == 0
     assert find_eoi(recovered_data) == len(recovered_data) - 2
     assert sha256_file(source_path) == sha256_file(recovered_path)

@@ -516,7 +516,106 @@ def find_scan_end(
             continue
         return current_offset
     raise EOFError("JPEG scan end marker was not found.")
-    
+
+
+def parse_baseline_jpeg(
+    data: bytes,
+    soi_offset: int,
+) -> BaselineJpegInfo:
+    """
+    Parse and validate a baseline sequential single-scan JPEG.
+
+    :param data: Bytes containing JPEG data.
+    :param soi_offset: Index where the expected FF D8 SOI marker begins.
+    :return: Validated JPEG metadata and byte boundaries.
+    :raises ValueError: If the JPEG structure is invalid or unsupported.
+    :raises EOFError: If required JPEG data is incomplete.
+    """
+    sof0_offset: int | None = None
+    sos_offset: int | None = None
+    width: int | None = None
+    height: int | None = None
+    component_ids: tuple[int, ...] | None = None
+    defined_dqt_ids: set[int] = set()
+    referenced_dqt_ids: set[int] = set()
+    defined_dht_ids: set[tuple[int, int]] = set()
+
+    for marker_offset, marker_code in iter_header_segments(data, soi_offset):
+        if marker_code == 0xDB:
+            defined_dqt_ids.update(
+                read_dqt_table_ids(data, marker_offset)
+            )
+
+        if marker_code == 0xC4:
+            defined_dht_ids.update(
+                read_dht_table_ids(data, marker_offset)
+            )
+
+        if marker_code == 0xC0:
+            if sof0_offset is not None:
+                raise ValueError("Baseline JPEG must contain one SOF0 segment")
+
+            width, height = read_sof0_dimensions(data, marker_offset)
+            component_ids = read_sof0_component_ids(data, marker_offset)
+            referenced_dqt_ids.update(
+                read_sof0_quantization_table_ids(data, marker_offset)
+            )
+            sof0_offset = marker_offset
+
+        if marker_code in SOF_MARKER_CODES and marker_code != 0xC0:
+            raise ValueError("Unsupported SOF marker for baseline JPEG")
+
+        if marker_code == 0xDA:
+            sos_offset = marker_offset
+
+    if (
+        sof0_offset is None
+        or sos_offset is None
+        or width is None
+        or height is None
+        or component_ids is None
+    ):
+        raise ValueError("Baseline JPEG must contain SOF0 and SOS segments")
+
+    if not defined_dqt_ids:
+        raise ValueError("Baseline JPEG must define a DQT table")
+    if not referenced_dqt_ids.issubset(defined_dqt_ids):
+        raise ValueError("SOF0 references an undefined DQT table")
+    if not defined_dht_ids:
+        raise ValueError("Baseline JPEG must define a DHT table")
+
+    sos_component_ids = read_sos_component_ids(data, sos_offset)
+    if (
+        len(sos_component_ids) != len(component_ids)
+        or set(sos_component_ids) != set(component_ids)
+    ):
+        raise ValueError("SOF0 and SOS component identifiers do not match")
+
+    referenced_dht_ids = read_sos_huffman_table_ids(data, sos_offset)
+    if not referenced_dht_ids.issubset(defined_dht_ids):
+        raise ValueError("SOS references an undefined DHT table")
+
+    scan_start = read_sos_scan_start(data, sos_offset)
+    eoi_offset = find_scan_end(data, scan_start)
+    if read_marker_code(data, eoi_offset) != 0xD9:
+        raise ValueError("Baseline single-scan JPEG must end with EOI")
+
+    return BaselineJpegInfo(
+        soi_offset=soi_offset,
+        sof0_offset=sof0_offset,
+        sos_offset=sos_offset,
+        scan_start=scan_start,
+        eoi_offset=eoi_offset,
+        width=width,
+        height=height,
+        component_ids=component_ids,
+        defined_dqt_ids=frozenset(defined_dqt_ids),
+        referenced_dqt_ids=frozenset(referenced_dqt_ids),
+        defined_dht_ids=frozenset(defined_dht_ids),
+        referenced_dht_ids=frozenset(referenced_dht_ids),
+    )
+
+
 def validate_baseline_jpeg_structure(
     data: bytes,
     soi_offset: int,
@@ -528,67 +627,8 @@ def validate_baseline_jpeg_structure(
     :param soi_offset: Index where the expected FF D8 SOI marker begins.
     :return: True if the supported JPEG structure is valid, otherwise False.
     """
-    sos_offset: int | None = None
-    sof0_found = False
-    sof0_component_ids: tuple[int, ...] | None = None
-    defined_dqt_ids: set[int] = set()
-    referenced_dqt_ids: set[int] = set()
-    defined_dht_ids: set[tuple[int, int]] = set()
     try:
-        for marker_offset, marker_code in iter_header_segments(data, soi_offset):
-            if marker_code == 0xDB:
-                defined_dqt_ids.update(
-                    read_dqt_table_ids(data, marker_offset)
-                )
-            if marker_code == 0xC4:
-                defined_dht_ids.update(
-                    read_dht_table_ids(data, marker_offset)
-                )
-            if marker_code == 0xC0:
-                if sof0_found is True:
-                    return False
-                sof0_component_ids = read_sof0_component_ids(
-                    data,
-                    marker_offset,
-                )
-                referenced_dqt_ids.update(
-                    read_sof0_quantization_table_ids(data, marker_offset)
-                )
-                sof0_found = True
-            if marker_code in SOF_MARKER_CODES and marker_code != 0xC0:
-                return False
-            if marker_code == 0xDA:
-                sos_offset = marker_offset
-        if (
-            sos_offset is None
-            or sof0_found is False
-            or sof0_component_ids is None
-        ):
-            return False
-        if not defined_dqt_ids or not referenced_dqt_ids.issubset(
-            defined_dqt_ids
-        ):
-            return False
-        if not defined_dht_ids:
-            return False
-
-        sos_component_ids = read_sos_component_ids(data, sos_offset)
-        if (
-            len(sos_component_ids) != len(sof0_component_ids)
-            or set(sos_component_ids) != set(sof0_component_ids)
-        ):
-            return False
-
-        referenced_dht_ids = read_sos_huffman_table_ids(data, sos_offset)
-        if not referenced_dht_ids.issubset(defined_dht_ids):
-            return False
-
-        scan_start = read_sos_scan_start(data, sos_offset)
-        scan_end = find_scan_end(data, scan_start)
-        if read_marker_code(data, scan_end) != 0xD9:
-            return False
-        return True
+        parse_baseline_jpeg(data, soi_offset)
     except (ValueError, EOFError):
         return False
-    
-
+    return True
