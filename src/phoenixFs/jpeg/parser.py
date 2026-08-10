@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 
 SOF_MARKER_CODES = frozenset(
@@ -18,6 +19,49 @@ SOF_MARKER_CODES = frozenset(
         0xCF,
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class BaselineJpegInfo:
+    """
+    Store validated metadata and byte boundaries for a baseline single-scan JPEG.
+
+    :param soi_offset: Index where the FF D8 SOI marker begins.
+    :param sof0_offset: Index where the FF C0 SOF0 marker begins.
+    :param sos_offset: Index where the FF DA SOS marker begins.
+    :param scan_start: Index of the first entropy-coded scan byte.
+    :param eoi_offset: Index where the FF D9 EOI marker begins.
+    :param width: Image width in pixels.
+    :param height: Image height in pixels.
+    :param component_ids: SOF0 component identifiers in frame order.
+    :param defined_dqt_ids: Quantization table identifiers defined by DQT.
+    :param referenced_dqt_ids: Quantization table identifiers used by SOF0.
+    :param defined_dht_ids: Huffman table class and ID pairs defined by DHT.
+    :param referenced_dht_ids: Huffman table class and ID pairs used by SOS.
+    """
+
+    soi_offset: int
+    sof0_offset: int
+    sos_offset: int
+    scan_start: int
+    eoi_offset: int
+    width: int
+    height: int
+    component_ids: tuple[int, ...]
+    defined_dqt_ids: frozenset[int]
+    referenced_dqt_ids: frozenset[int]
+    defined_dht_ids: frozenset[tuple[int, int]]
+    referenced_dht_ids: frozenset[tuple[int, int]]
+
+    @property
+    def scan_end(self) -> int:
+        """Return the exclusive end of the entropy-coded scan data."""
+        return self.eoi_offset
+
+    @property
+    def jpeg_end_exclusive(self) -> int:
+        """Return the first index after the two-byte EOI marker."""
+        return self.eoi_offset + 2
 
 def read_marker_code(
     data: bytes,
@@ -135,10 +179,11 @@ def read_dqt_table_ids(
 
     while payload_offset < len(payload):
         table_info = payload[payload_offset]
-        payload_offset += 1
 
         precision = table_info >> 4
         table_id = table_info & 0x0F
+
+        payload_offset += 1
 
         if precision != 0:
             raise ValueError("Only 8-bit DQT tables are supported")
@@ -407,7 +452,7 @@ def read_sos_huffman_table_ids(
     sos_offset: int,
 ) -> set[tuple[int, int]]:
     """
-    Read Huffman table identifiers referenced by a baseline SOS segment.
+    Read Huffman table identifiers referenced by a baseline SOS segment(AC or DC).
 
     :param data: Bytes containing the complete SOS segment.
     :param sos_offset: Index where the FF DA SOS marker begins.
@@ -546,5 +591,4 @@ def validate_baseline_jpeg_structure(
     except (ValueError, EOFError):
         return False
     
-
 

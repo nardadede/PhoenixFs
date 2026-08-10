@@ -1,6 +1,7 @@
 import pytest
 
 from src.phoenixFs.jpeg.parser import (
+    BaselineJpegInfo,
     find_scan_end,
     get_segment_end,
     iter_header_segments,
@@ -15,6 +16,39 @@ from src.phoenixFs.jpeg.parser import (
     read_sos_scan_start,
     validate_baseline_jpeg_structure,
 )
+
+
+def _build_baseline_jpeg_info():
+    return BaselineJpegInfo(
+        soi_offset=10,
+        sof0_offset=30,
+        sos_offset=80,
+        scan_start=94,
+        eoi_offset=250,
+        width=1920,
+        height=1080,
+        component_ids=(1, 2, 3),
+        defined_dqt_ids=frozenset({0, 1}),
+        referenced_dqt_ids=frozenset({0, 1}),
+        defined_dht_ids=frozenset({(0, 0), (1, 0), (0, 1), (1, 1)}),
+        referenced_dht_ids=frozenset(
+            {(0, 0), (1, 0), (0, 1), (1, 1)}
+        ),
+    )
+
+
+def test_baseline_jpeg_info_exposes_derived_boundaries():
+    jpeg_info = _build_baseline_jpeg_info()
+
+    assert jpeg_info.scan_end == 250
+    assert jpeg_info.jpeg_end_exclusive == 252
+
+
+def test_baseline_jpeg_info_is_immutable():
+    jpeg_info = _build_baseline_jpeg_info()
+
+    with pytest.raises((AttributeError, TypeError)):
+        jpeg_info.width = 640
 
 
 def _build_dqt(table_ids=(0, 1), table_value=1):
