@@ -300,6 +300,18 @@ def read_sof0_dimensions(
         raise ValueError(
             "SOF0 payload length does not match component count"
         )
+
+    for component_index in range(component_count):
+        component_start = 6 + component_index * 3
+        sampling_factors = payload[component_start + 1]
+        horizontal_sampling = sampling_factors >> 4
+        vertical_sampling = sampling_factors & 0x0F
+
+        if horizontal_sampling == 0 or vertical_sampling == 0:
+            raise ValueError(
+                "SOF0 horizontal and vertical sampling factors must be nonzero"
+            )
+
     return width, height
 
 

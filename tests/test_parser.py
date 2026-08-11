@@ -496,6 +496,21 @@ def test_read_sof0_dimensions_rejects_component_length_mismatch():
         read_sof0_dimensions(data, 0)
 
 
+@pytest.mark.parametrize(
+    "components",
+    [
+        bytes.fromhex("01 02 00 02 11 01 03 11 01"),
+        bytes.fromhex("01 22 00 02 20 01 03 11 01"),
+        bytes.fromhex("01 22 00 02 11 01 03 00 01"),
+    ],
+)
+def test_read_sof0_dimensions_rejects_zero_sampling_factor(components):
+    data = _build_sof0(components=components)
+
+    with pytest.raises(ValueError, match="sampling factors must be nonzero"):
+        read_sof0_dimensions(data, 0)
+
+
 def test_read_sof0_dimensions_rejects_incomplete_segment():
     data = _build_sof0()[:-1]
 
