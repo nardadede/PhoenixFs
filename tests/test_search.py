@@ -165,3 +165,16 @@ def test_find_parseable_jpeg_candidates_recovers_single_block_jpeg():
     assert len(results) == 1
     assert results[0].slot_order == (0,)
     assert results[0].jpeg_bytes == REAL_BASELINE_JPEG
+
+
+def test_find_parseable_jpeg_candidates_rejects_bytes_after_first_eoi():
+    data_with_second_eoi = REAL_BASELINE_JPEG + b"JUNK" + bytes.fromhex("FF D9")
+    assert data_with_second_eoi.count(bytes.fromhex("FF D9")) == 2
+
+    results = find_parseable_jpeg_candidates(
+        arena_blocks=[data_with_second_eoi],
+        max_blocks=1,
+    )
+
+    assert len(results) == 1
+    assert results[0].jpeg_bytes == REAL_BASELINE_JPEG

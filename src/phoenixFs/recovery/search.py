@@ -122,6 +122,9 @@ def find_parseable_jpeg_candidates(
                 except (ValueError, EOFError):
                     continue
 
+                if jpeg_info.jpeg_end_exclusive != len(jpeg_bytes):
+                    continue
+
                 results.append(
                     JpegRecoveryCandidate(
                         slot_order=slot_order,
