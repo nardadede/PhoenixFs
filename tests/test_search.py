@@ -1,6 +1,25 @@
 import pytest
 
-from src.phoenixFs.recovery.search import iter_candidate_slot_orders
+from src.phoenixFs.blockarena.builder import pad_block
+from src.phoenixFs.blockarena.fragmenter import split_into_blocks
+from src.phoenixFs.recovery.search import (
+    find_parseable_jpeg_candidates,
+    iter_candidate_slot_orders,
+)
+from tests.jpeg_samples import REAL_BASELINE_JPEG
+
+
+def _build_shuffled_jpeg_arena():
+    block_size = 256
+    jpeg_blocks = split_into_blocks(REAL_BASELINE_JPEG, block_size)
+
+    return [
+        jpeg_blocks[1],
+        b"JUNK" * 64,
+        jpeg_blocks[0],
+        b"NOPE" * 64,
+        pad_block(jpeg_blocks[2], block_size),
+    ]
 
 
 def test_iter_candidate_slot_orders_keeps_endpoints_and_permutes_middle_slots():
@@ -66,3 +85,57 @@ def test_iter_candidate_slot_orders_rejects_invalid_inputs(
                 max_blocks=max_blocks,
             )
         )
+
+
+def test_find_parseable_jpeg_candidates_recovers_shuffled_fragmented_jpeg():
+    arena_blocks = _build_shuffled_jpeg_arena()
+
+    results = find_parseable_jpeg_candidates(
+        arena_blocks=arena_blocks,
+        max_blocks=3,
+    )
+
+    assert len(results) == 1
+    assert results[0].slot_order == (2, 0, 4)
+    assert results[0].jpeg_bytes == REAL_BASELINE_JPEG
+    assert (results[0].jpeg_info.width, results[0].jpeg_info.height) == (8, 8)
+
+
+def test_find_parseable_jpeg_candidates_returns_empty_without_markers():
+    arena_blocks = [b"AAAAAAAA", b"BBBBBBBB"]
+
+    assert find_parseable_jpeg_candidates(arena_blocks, max_blocks=2) == ()
+
+
+def test_find_parseable_jpeg_candidates_rejects_marker_only_data():
+    arena_blocks = [bytes.fromhex("FF D8 11 22 33 44 FF D9")]
+
+    assert find_parseable_jpeg_candidates(arena_blocks, max_blocks=1) == ()
+
+
+def test_find_parseable_jpeg_candidates_respects_max_blocks_limit():
+    arena_blocks = _build_shuffled_jpeg_arena()
+
+    assert find_parseable_jpeg_candidates(arena_blocks, max_blocks=2) == ()
+
+
+@pytest.mark.parametrize("max_blocks", [0, -1])
+def test_find_parseable_jpeg_candidates_rejects_nonpositive_max_blocks(
+    max_blocks,
+):
+    with pytest.raises(ValueError, match="Maximum block count must be positive"):
+        find_parseable_jpeg_candidates(
+            arena_blocks=[REAL_BASELINE_JPEG],
+            max_blocks=max_blocks,
+        )
+
+
+def test_find_parseable_jpeg_candidates_recovers_single_block_jpeg():
+    results = find_parseable_jpeg_candidates(
+        arena_blocks=[REAL_BASELINE_JPEG],
+        max_blocks=1,
+    )
+
+    assert len(results) == 1
+    assert results[0].slot_order == (0,)
+    assert results[0].jpeg_bytes == REAL_BASELINE_JPEG
