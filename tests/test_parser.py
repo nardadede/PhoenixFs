@@ -82,6 +82,18 @@ def _build_dht(table_ids=((0, 0), (1, 0), (0, 1), (1, 1))):
     )
 
 
+def _build_single_symbol_dht(table_class, table_id, symbol):
+    table_info = bytes([(table_class << 4) | table_id])
+    code_counts = bytes([1]) + bytes(15)
+    payload = table_info + code_counts + bytes([symbol])
+    segment_length = len(payload) + 2
+    return (
+        bytes.fromhex("FF C4")
+        + segment_length.to_bytes(2, byteorder="big")
+        + payload
+    )
+
+
 def _build_sof0(
     width=1920,
     height=1080,
@@ -236,6 +248,40 @@ def test_read_dht_table_ids_rejects_oversubscribed_codes():
 
     with pytest.raises(ValueError, match="oversubscribed"):
         read_dht_table_ids(data, 0)
+
+
+def test_read_dht_table_ids_rejects_invalid_baseline_dc_symbol():
+    data = _build_single_symbol_dht(
+        table_class=0,
+        table_id=0,
+        symbol=12,
+    )
+
+    with pytest.raises(ValueError, match="DC Huffman symbols"):
+        read_dht_table_ids(data, 0)
+
+
+@pytest.mark.parametrize("symbol", [0x0B, 0x10, 0x50])
+def test_read_dht_table_ids_rejects_invalid_baseline_ac_symbol(symbol):
+    data = _build_single_symbol_dht(
+        table_class=1,
+        table_id=0,
+        symbol=symbol,
+    )
+
+    with pytest.raises(ValueError, match="AC Huffman symbol"):
+        read_dht_table_ids(data, 0)
+
+
+@pytest.mark.parametrize("symbol", [0x00, 0x01, 0xA5, 0xF0])
+def test_read_dht_table_ids_accepts_valid_baseline_ac_symbol(symbol):
+    data = _build_single_symbol_dht(
+        table_class=1,
+        table_id=0,
+        symbol=symbol,
+    )
+
+    assert read_dht_table_ids(data, 0) == {(1, 0)}
 
 
 def test_read_marker_code_returns_second_marker_byte():

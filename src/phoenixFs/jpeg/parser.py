@@ -261,6 +261,23 @@ def read_dht_table_ids(
         if symbols_end > len(payload):
             raise ValueError("DHT symbol data is incomplete")
 
+        symbols = payload[counts_end:symbols_end]
+        if table_class == 0:
+            if any(symbol > 11 for symbol in symbols):
+                raise ValueError(
+                    "Baseline DC Huffman symbols must be between 0 and 11"
+                )
+        else:
+            for symbol in symbols:
+                run_length = symbol >> 4
+                value_size = symbol & 0x0F
+                is_special_zero = value_size == 0 and run_length in (0, 15)
+
+                if not is_special_zero and not 1 <= value_size <= 10:
+                    raise ValueError(
+                        "Baseline AC Huffman symbol has an invalid run/size"
+                    )
+
         table_ids.add((table_class, table_id))
         payload_offset = symbols_end
 
