@@ -30,9 +30,9 @@ def is_viable_jpeg_prefix(data: bytes) -> bool:
         return False
     try:
         parse_baseline_jpeg(data, 0)
-    except(EOFError):
+    except EOFError:
         return True
-    except(ValueError):
+    except ValueError:
         return False
     return True
 
