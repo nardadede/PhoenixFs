@@ -4,6 +4,7 @@ from src.phoenixFs.blockarena.builder import pad_block
 from src.phoenixFs.blockarena.fragmenter import split_into_blocks
 from src.phoenixFs.recovery.search import (
     find_parseable_jpeg_candidates,
+    is_viable_jpeg_prefix,
     iter_candidate_slot_orders,
 )
 from tests.jpeg_samples import REAL_BASELINE_JPEG
@@ -20,6 +21,31 @@ def _build_shuffled_jpeg_arena():
         b"NOPE" * 64,
         pad_block(jpeg_blocks[2], block_size),
     ]
+
+
+def test_is_viable_jpeg_prefix_accepts_soi_only():
+    assert is_viable_jpeg_prefix(bytes.fromhex("FF D8")) is True
+
+
+def test_is_viable_jpeg_prefix_accepts_complete_real_jpeg():
+    assert is_viable_jpeg_prefix(REAL_BASELINE_JPEG) is True
+
+
+def test_is_viable_jpeg_prefix_accepts_real_jpeg_without_eoi():
+    assert REAL_BASELINE_JPEG.endswith(bytes.fromhex("FF D9"))
+    assert is_viable_jpeg_prefix(REAL_BASELINE_JPEG[:-2]) is True
+
+
+def test_is_viable_jpeg_prefix_rejects_invalid_bytes_after_soi():
+    assert is_viable_jpeg_prefix(bytes.fromhex("FF D8 11 22")) is False
+
+
+def test_is_viable_jpeg_prefix_rejects_soi_followed_by_eoi():
+    assert is_viable_jpeg_prefix(bytes.fromhex("FF D8 FF D9")) is False
+
+
+def test_is_viable_jpeg_prefix_rejects_empty_data():
+    assert is_viable_jpeg_prefix(b"") is False
 
 
 def test_iter_candidate_slot_orders_keeps_endpoints_and_permutes_middle_slots():

@@ -19,6 +19,23 @@ class JpegRecoveryCandidate:
     jpeg_info: BaselineJpegInfo
 
 
+def is_viable_jpeg_prefix(data: bytes) -> bool:
+    """
+    Check whether data is a complete JPEG or a structurally valid JPEG prefix.
+
+    :param data: JPEG bytes beginning at the possible SOI marker.
+    :return: True if the JPEG is valid or only incomplete; otherwise False.
+    """
+    if not data.startswith(SOI):
+        return False
+    try:
+        parse_baseline_jpeg(data, 0)
+    except(EOFError):
+        return True
+    except(ValueError):
+        return False
+    return True
+
 def iter_candidate_slot_orders(
     block_count: int,
     soi_slot: int,
