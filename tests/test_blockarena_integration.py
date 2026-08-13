@@ -17,8 +17,13 @@ from src.phoenixFs.blockarena.manifest import (
 from src.phoenixFs.blockarena.oracle import reassemble_from_slots
 from src.phoenixFs.blockarena.storage import load_arena, save_arena
 from src.phoenixFs.core.hashing import sha256_file
-from src.phoenixFs.jpeg.markers import find_eoi, find_soi
+from src.phoenixFs.jpeg.markers import EOI, SOI, find_eoi, find_soi
 from src.phoenixFs.jpeg.parser import parse_baseline_jpeg
+from src.phoenixFs.recovery.assembler import assemble_candidate_bytes
+from src.phoenixFs.recovery.candidates import (
+    MarkerCandidate,
+    find_marker_candidates,
+)
 
 
 REAL_BASELINE_JPEG = base64.b64decode(
@@ -76,6 +81,28 @@ def test_blockarena_oracle_reassembles_source_exactly(tmp_path):
     source_path.write_bytes(source_data)
 
     loaded_arena = load_arena(str(arena_path), block_size)
+    soi_candidates = find_marker_candidates(loaded_arena, SOI)
+    eoi_candidates = find_marker_candidates(loaded_arena, EOI)
+
+    assert soi_candidates == (
+        MarkerCandidate(slot_index=1, byte_offset=0),
+    )
+    assert eoi_candidates == (
+        MarkerCandidate(slot_index=9, byte_offset=17),
+    )
+
+    assembled_candidate = assemble_candidate_bytes(
+        arena_blocks=loaded_arena,
+        slot_order=tuple(correct_order),
+        soi_candidate=soi_candidates[0],
+        eoi_candidate=eoi_candidates[0],
+    )
+
+    assert assembled_candidate == source_data
+    assert parse_baseline_jpeg(assembled_candidate, 0).jpeg_end_exclusive == len(
+        assembled_candidate
+    )
+
     loaded_manifest = load_manifest(str(manifest_path))
     loaded_source_size = loaded_manifest["source_size"]
     loaded_correct_order = loaded_manifest["correct_order"]
