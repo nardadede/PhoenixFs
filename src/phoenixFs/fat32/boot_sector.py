@@ -1,0 +1,68 @@
+from dataclasses import dataclass
+@dataclass(frozen=True, slots=True)
+class Fat32BootSector:
+    bytes_per_sector: int
+    sectors_per_cluster: int
+    reserved_sector_count: int
+    fat_count: int
+    total_sectors: int
+    sectors_per_fat: int
+    root_directory_cluster: int
+
+def parse_fat32_boot_sector(data: bytes) -> Fat32BootSector:
+    """
+    Parse the essential fields of a FAT32 boot sector.
+
+    :param data: Bytes beginning at the start of a FAT32 volume.
+    :return: Parsed and validated FAT32 boot-sector information.
+    :raises EOFError: If fewer than 512 bytes are available.
+    :raises ValueError: If a required FAT32 field is invalid.
+    """
+    if len(data) < 512:
+        raise EOFError("FAT32 boot sector must contain at least 512 bytes.")
+    if data[510:512] != b"\x55\xAA":
+        raise ValueError("FAT boot signature must be 0x55AA.")
+    bytes_per_sector = int.from_bytes(data[11:13], byteorder="little")
+    sectors_per_cluster = data[13]
+    reserved_sector_count = int.from_bytes(data[14:16], byteorder="little")
+    fat_count = data[16]
+    root_entry_count = int.from_bytes(data[17:19], byteorder="little")
+    total_sectors_16 = int.from_bytes(data[19:21], byteorder="little")
+    sectors_per_fat_16 = int.from_bytes(data[22:24], byteorder="little")
+    total_sectors = int.from_bytes(data[32:36], byteorder="little")
+    sectors_per_fat = int.from_bytes(data[36:40], byteorder="little")
+    file_system_version = int.from_bytes(data[42:44], byteorder="little")
+    root_directory_cluster = int.from_bytes(data[44:48], byteorder="little")
+
+    if bytes_per_sector not in (512, 1024, 2048, 4096):
+        raise ValueError("Invalid bytes per sector.")
+    if sectors_per_cluster not in (1, 2, 4, 8, 16, 32, 64, 128):
+        raise ValueError("Invalid sectors per cluster.")
+    if reserved_sector_count <= 0:
+        raise ValueError("Reserved sector count must be positive.")
+    if fat_count not in (1, 2):
+        raise ValueError("FAT count must be 1 or 2.")
+    if root_entry_count != 0:
+        raise ValueError("FAT32 root entry count must be zero.")
+    if total_sectors_16 != 0:
+        raise ValueError("FAT32 total sector count must use the 32-bit field.")
+    if sectors_per_fat_16 != 0:
+        raise ValueError("FAT32 16-bit FAT size must be zero.")
+    if total_sectors <= 0:
+        raise ValueError("FAT32 total sector count must be positive.")
+    if sectors_per_fat <= 0:
+        raise ValueError("FAT32 sectors per FAT must be positive.")
+    if file_system_version != 0:
+        raise ValueError("Unsupported FAT32 file system version.")
+    if root_directory_cluster < 2:
+        raise ValueError("FAT32 root directory cluster must be at least 2.")
+    
+    return Fat32BootSector(
+        bytes_per_sector=bytes_per_sector,
+        sectors_per_cluster=sectors_per_cluster,
+        reserved_sector_count=reserved_sector_count,
+        fat_count=fat_count,
+        total_sectors=total_sectors,
+        sectors_per_fat=sectors_per_fat,
+        root_directory_cluster=root_directory_cluster
+    )
