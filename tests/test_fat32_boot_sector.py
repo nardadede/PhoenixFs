@@ -3,7 +3,9 @@ import pytest
 from src.phoenixFs.fat32.boot_sector import (
     Fat32BootSector,
     parse_fat32_boot_sector,
+    read_fat32_partition_boot_sector,
 )
+from src.phoenixFs.partition.mbr import MbrPartitionEntry
 
 
 def _build_fat32_boot_sector_bytes() -> bytes:
@@ -92,3 +94,87 @@ def test_parse_fat32_boot_sector_rejects_invalid_fields(
 
     with pytest.raises(ValueError, match=message):
         parse_fat32_boot_sector(data)
+
+
+@pytest.mark.parametrize("partition_type", [0x0B, 0x0C])
+def test_read_fat32_partition_boot_sector_reads_supported_partition_types(
+    partition_type,
+):
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=partition_type,
+        start_lba=2,
+        sector_count=2,
+    )
+    disk_data = (
+        b"\x00" * 1024
+        + _build_fat32_boot_sector_bytes()
+        + b"\x00" * 512
+    )
+
+    assert read_fat32_partition_boot_sector(disk_data, entry) == Fat32BootSector(
+        bytes_per_sector=512,
+        sectors_per_cluster=8,
+        reserved_sector_count=32,
+        fat_count=2,
+        total_sectors=1_000_000,
+        sectors_per_fat=1_000,
+        root_directory_cluster=2,
+    )
+
+
+def test_read_fat32_partition_boot_sector_rejects_unsupported_partition_type():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x07,
+        start_lba=1,
+        sector_count=2,
+    )
+
+    with pytest.raises(ValueError, match="not supported as FAT32"):
+        read_fat32_partition_boot_sector(b"\x00" * 1536, entry)
+
+
+def test_read_fat32_partition_boot_sector_rejects_partition_beyond_disk():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=2,
+        sector_count=3,
+    )
+
+    with pytest.raises(EOFError, match="exceeds the disk image size"):
+        read_fat32_partition_boot_sector(b"\x00" * 2048, entry)
+
+
+def test_read_fat32_partition_boot_sector_rejects_boot_sector_beyond_partition():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=1,
+        sector_count=1,
+    )
+
+    with pytest.raises(EOFError, match="exceeds the partition boundary"):
+        read_fat32_partition_boot_sector(
+            b"\x00" * 1024,
+            entry,
+            logical_sector_size=256,
+        )
+
+
+def test_read_fat32_partition_boot_sector_rejects_invalid_boot_sector():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0B,
+        start_lba=1,
+        sector_count=1,
+    )
+
+    with pytest.raises(ValueError, match="signature"):
+        read_fat32_partition_boot_sector(b"\x00" * 1024, entry)

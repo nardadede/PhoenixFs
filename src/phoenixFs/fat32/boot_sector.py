@@ -1,4 +1,9 @@
 from dataclasses import dataclass
+from ..partition.mbr import (
+    MbrPartitionEntry, 
+    get_partition_byte_range, 
+    FAT32_PARTITION_TYPES,
+)
 @dataclass(frozen=True, slots=True)
 class Fat32BootSector:
     bytes_per_sector: int
@@ -66,3 +71,30 @@ def parse_fat32_boot_sector(data: bytes) -> Fat32BootSector:
         sectors_per_fat=sectors_per_fat,
         root_directory_cluster=root_directory_cluster
     )
+
+def read_fat32_partition_boot_sector(
+    disk_data: bytes,
+    entry: MbrPartitionEntry,
+    logical_sector_size: int = 512,
+) -> Fat32BootSector:
+    """
+    Read and parse the boot sector of an MBR FAT32 partition.
+
+    :param disk_data: Complete disk image bytes beginning at LBA 0.
+    :param entry: MBR partition entry identifying the FAT32 volume.
+    :param logical_sector_size: Number of bytes in one disk logical sector.
+    :return: Parsed and validated FAT32 boot-sector information.
+    :raises ValueError: If the partition type or boot sector is invalid.
+    :raises EOFError: If the partition or boot sector exceeds available data.
+    """
+    if entry.partition_type not in FAT32_PARTITION_TYPES:
+        raise ValueError("Partition type is not supported as FAT32.")
+    partition_start, partition_end = get_partition_byte_range(
+        entry=entry,
+        disk_size=len(disk_data),
+        logical_sector_size=logical_sector_size,
+    )
+    boot_sector_end = partition_start + 512
+    if boot_sector_end > partition_end:
+        raise EOFError("FAT32 boot sector exceeds the partition boundary.")
+    return parse_fat32_boot_sector(disk_data[partition_start:boot_sector_end])

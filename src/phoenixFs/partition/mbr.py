@@ -95,3 +95,33 @@ def partition_start_byte_offset(
     if logical_sector_size <= 0:
         raise ValueError("Logical sector size must be positive.")
     return entry.start_lba * logical_sector_size
+
+
+def get_partition_byte_range(
+    entry: MbrPartitionEntry,
+    disk_size: int,
+    logical_sector_size: int = 512,
+) -> tuple[int, int]:
+    """
+    Calculate the byte range occupied by an MBR partition.
+
+    :param entry: MBR partition entry containing its start and size.
+    :param disk_size: Total size of the disk image in bytes.
+    :param logical_sector_size: Number of bytes in one logical sector.
+    :return: Partition start and exclusive end byte offsets.
+    :raises ValueError: If a size or partition field is invalid.
+    :raises EOFError: If the partition exceeds the disk image.
+    """
+    if disk_size < 0:
+        raise ValueError("Disk size must not be negative.")
+    if entry.sector_count <= 0:
+        raise ValueError("Partition sector count must be positive.")
+    partition_start = partition_start_byte_offset(
+        entry=entry, 
+        logical_sector_size=logical_sector_size
+    )
+    partition_size = entry.sector_count * logical_sector_size
+    partition_end = partition_start + partition_size
+    if partition_end > disk_size:
+        raise EOFError("Partition exceeds the disk image size.")
+    return (partition_start, partition_end)

@@ -3,6 +3,7 @@ import pytest
 from src.phoenixFs.partition.mbr import (
     MbrPartitionEntry,
     find_fat32_partition_entries,
+    get_partition_byte_range,
     parse_mbr_partition_table,
     partition_start_byte_offset,
 )
@@ -208,3 +209,83 @@ def test_partition_start_byte_offset_rejects_invalid_sector_size(
 
     with pytest.raises(ValueError, match="sector size must be positive"):
         partition_start_byte_offset(entry, invalid_sector_size)
+
+
+def test_get_partition_byte_range_uses_default_sector_size():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=2,
+        sector_count=3,
+    )
+
+    assert get_partition_byte_range(entry, disk_size=4096) == (1024, 2560)
+
+
+def test_get_partition_byte_range_supports_custom_sector_size():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=2,
+        sector_count=3,
+    )
+
+    assert get_partition_byte_range(
+        entry,
+        disk_size=25_000,
+        logical_sector_size=4096,
+    ) == (8192, 20_480)
+
+
+def test_get_partition_byte_range_allows_partition_to_end_at_disk_boundary():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0B,
+        start_lba=1,
+        sector_count=3,
+    )
+
+    assert get_partition_byte_range(entry, disk_size=2048) == (512, 2048)
+
+
+def test_get_partition_byte_range_rejects_partition_beyond_disk_image():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=2,
+        sector_count=3,
+    )
+
+    with pytest.raises(EOFError, match="exceeds the disk image size"):
+        get_partition_byte_range(entry, disk_size=2559)
+
+
+def test_get_partition_byte_range_rejects_negative_disk_size():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=1,
+        sector_count=1,
+    )
+
+    with pytest.raises(ValueError, match="Disk size must not be negative"):
+        get_partition_byte_range(entry, disk_size=-1)
+
+
+@pytest.mark.parametrize("sector_count", [0, -1])
+def test_get_partition_byte_range_rejects_invalid_sector_count(sector_count):
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=1,
+        sector_count=sector_count,
+    )
+
+    with pytest.raises(ValueError, match="sector count must be positive"):
+        get_partition_byte_range(entry, disk_size=4096)
