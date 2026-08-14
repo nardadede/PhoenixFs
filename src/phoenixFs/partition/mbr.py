@@ -1,4 +1,7 @@
 from dataclasses import dataclass
+
+FAT32_PARTITION_TYPES = frozenset({0x0B, 0x0C})
+GPT_PROTECTIVE_PARTITION_TYPE = 0xEE
 @dataclass(frozen=True, slots=True)
 class MbrPartitionEntry:
     entry_index: int
@@ -42,3 +45,40 @@ def parse_mbr_partition_table(
         )
         entries.append(entry)
     return tuple(entries)
+
+def find_fat32_partition_entries(
+    entries: tuple[MbrPartitionEntry, ...],
+) -> tuple[MbrPartitionEntry, ...]:
+    """
+    Find FAT32 partition entries in a parsed legacy MBR.
+
+    :param entries: Non-empty MBR partition entries.
+    :return: FAT32 partition entries in their original table order.
+    :raises ValueError: If a GPT protective partition is present.
+    """
+    fat32_entries: list[MbrPartitionEntry] = []
+    for entry in entries:
+        if entry.partition_type == GPT_PROTECTIVE_PARTITION_TYPE:
+            raise ValueError("GPT partition tables are not supported.")
+        if entry.partition_type not in FAT32_PARTITION_TYPES:
+            continue
+        fat32_entries.append(entry)
+    return tuple(fat32_entries)
+
+def partition_start_byte_offset(
+    entry: MbrPartitionEntry,
+    logical_sector_size: int,
+) -> int:
+    """
+    Calculate the byte offset where an MBR partition begins.
+
+    :param entry: MBR partition entry containing the starting LBA.
+    :param logical_sector_size: Number of bytes in one disk logical sector.
+    :return: Partition start offset in bytes from the beginning of the disk.
+    :raises ValueError: If the start LBA or logical sector size is invalid.
+    """
+    if entry.start_lba <= 0:
+        raise ValueError("Partition start LBA must be positive.")
+    if logical_sector_size <= 0:
+        raise ValueError("Logical sector size must be positive.")
+    return entry.start_lba * logical_sector_size

@@ -2,7 +2,9 @@ import pytest
 
 from src.phoenixFs.partition.mbr import (
     MbrPartitionEntry,
+    find_fat32_partition_entries,
     parse_mbr_partition_table,
+    partition_start_byte_offset,
 )
 
 
@@ -101,3 +103,91 @@ def test_parse_mbr_partition_table_rejects_invalid_signature():
 
     with pytest.raises(ValueError, match="signature"):
         parse_mbr_partition_table(bytes(data))
+
+
+def test_find_fat32_partition_entries_keeps_both_fat32_types_in_order():
+    entries = parse_mbr_partition_table(
+        _build_mbr(
+            (
+                (0x00, 0x0B, 2048, 65536),
+                (0x00, 0x07, 67584, 100000),
+                (0x00, 0x0C, 167584, 131072),
+            )
+        )
+    )
+
+    fat32_entries = find_fat32_partition_entries(entries)
+
+    assert tuple(entry.entry_index for entry in fat32_entries) == (0, 2)
+    assert tuple(entry.partition_type for entry in fat32_entries) == (0x0B, 0x0C)
+
+
+def test_find_fat32_partition_entries_returns_empty_tuple_without_fat32():
+    entries = parse_mbr_partition_table(
+        _build_mbr(((0x00, 0x07, 2048, 65536),))
+    )
+
+    assert find_fat32_partition_entries(entries) == ()
+
+
+def test_find_fat32_partition_entries_rejects_gpt_protective_mbr():
+    entries = parse_mbr_partition_table(
+        _build_mbr(((0x00, 0xEE, 1, 0xFFFFFFFF),))
+    )
+
+    with pytest.raises(ValueError, match="GPT partition tables are not supported"):
+        find_fat32_partition_entries(entries)
+
+
+@pytest.mark.parametrize(
+    ("logical_sector_size", "expected_offset"),
+    [
+        (512, 1_048_576),
+        (4096, 8_388_608),
+    ],
+)
+def test_partition_start_byte_offset_converts_lba_to_bytes(
+    logical_sector_size,
+    expected_offset,
+):
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=2048,
+        sector_count=65536,
+    )
+
+    assert partition_start_byte_offset(entry, logical_sector_size) == expected_offset
+
+
+@pytest.mark.parametrize("invalid_start_lba", [0, -1])
+def test_partition_start_byte_offset_rejects_invalid_start_lba(
+    invalid_start_lba,
+):
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=invalid_start_lba,
+        sector_count=65536,
+    )
+
+    with pytest.raises(ValueError, match="start LBA must be positive"):
+        partition_start_byte_offset(entry, 512)
+
+
+@pytest.mark.parametrize("invalid_sector_size", [0, -512])
+def test_partition_start_byte_offset_rejects_invalid_sector_size(
+    invalid_sector_size,
+):
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=2048,
+        sector_count=65536,
+    )
+
+    with pytest.raises(ValueError, match="sector size must be positive"):
+        partition_start_byte_offset(entry, invalid_sector_size)
