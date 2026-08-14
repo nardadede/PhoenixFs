@@ -2,10 +2,16 @@ import pytest
 
 from src.phoenixFs.blockarena.builder import pad_block
 from src.phoenixFs.blockarena.fragmenter import split_into_blocks
+from src.phoenixFs.jpeg.markers import EOI, SOI
+from src.phoenixFs.recovery.candidates import (
+    MarkerCandidate,
+    find_marker_candidates,
+)
 from src.phoenixFs.recovery.search import (
     find_parseable_jpeg_candidates,
     is_viable_jpeg_prefix,
-    iter_candidate_slot_orders,
+    iter_parseable_jpeg_candidates,
+    iter_viable_slot_orders,
 )
 from tests.jpeg_samples import REAL_BASELINE_JPEG
 
@@ -48,69 +54,109 @@ def test_is_viable_jpeg_prefix_rejects_empty_data():
     assert is_viable_jpeg_prefix(b"") is False
 
 
-def test_iter_candidate_slot_orders_keeps_endpoints_and_permutes_middle_slots():
-    assert tuple(
-        iter_candidate_slot_orders(
-            block_count=4,
-            soi_slot=0,
-            eoi_slot=3,
-            max_blocks=3,
-        )
-    ) == (
-        (0, 3),
-        (0, 1, 3),
-        (0, 2, 3),
-    )
+def test_iter_viable_slot_orders_prunes_invalid_middle_slots():
+    arena_blocks = _build_shuffled_jpeg_arena()
+    soi_candidate = find_marker_candidates(arena_blocks, SOI)[0]
+    eoi_candidate = find_marker_candidates(arena_blocks, EOI)[0]
 
-
-def test_iter_candidate_slot_orders_supports_same_slot_markers():
-    assert tuple(
-        iter_candidate_slot_orders(
-            block_count=3,
-            soi_slot=1,
-            eoi_slot=1,
-            max_blocks=3,
-        )
-    ) == ((1,),)
-
-
-def test_iter_candidate_slot_orders_clamps_maximum_to_arena_size():
     orders = tuple(
-        iter_candidate_slot_orders(
-            block_count=3,
-            soi_slot=0,
-            eoi_slot=2,
-            max_blocks=10,
+        iter_viable_slot_orders(
+            arena_blocks=arena_blocks,
+            soi_candidate=soi_candidate,
+            eoi_candidate=eoi_candidate,
+            max_blocks=3,
         )
     )
 
-    assert orders == ((0, 2), (0, 1, 2))
+    assert orders == ((2, 4), (2, 0, 4))
+
+
+def test_iter_viable_slot_orders_handles_soi_and_eoi_in_same_slot():
+    arena_blocks = [REAL_BASELINE_JPEG]
+
+    orders = tuple(
+        iter_viable_slot_orders(
+            arena_blocks=arena_blocks,
+            soi_candidate=find_marker_candidates(arena_blocks, SOI)[0],
+            eoi_candidate=find_marker_candidates(arena_blocks, EOI)[0],
+            max_blocks=1,
+        )
+    )
+
+    assert orders == ((0,),)
+
+
+def test_iter_viable_slot_orders_returns_empty_when_limit_cannot_fit_eoi():
+    arena_blocks = _build_shuffled_jpeg_arena()
+
+    orders = tuple(
+        iter_viable_slot_orders(
+            arena_blocks=arena_blocks,
+            soi_candidate=MarkerCandidate(2, 0),
+            eoi_candidate=MarkerCandidate(4, 145),
+            max_blocks=1,
+        )
+    )
+
+    assert orders == ()
 
 
 @pytest.mark.parametrize(
-    ("block_count", "soi_slot", "eoi_slot", "max_blocks"),
+    ("arena_blocks", "soi_candidate", "eoi_candidate", "max_blocks", "message"),
     [
-        (0, 0, 0, 1),
-        (3, 0, 2, 0),
-        (3, -1, 2, 3),
-        (3, 0, 3, 3),
+        ([], MarkerCandidate(0, 0), MarkerCandidate(0, 0), 1, "at least one block"),
+        ([b"AAAA"], MarkerCandidate(0, 0), MarkerCandidate(0, 0), 0, "must be positive"),
+        ([b"AAAA"], MarkerCandidate(-1, 0), MarkerCandidate(0, 0), 1, "SOI slot"),
+        ([b"AAAA"], MarkerCandidate(0, 0), MarkerCandidate(1, 0), 1, "EOI slot"),
     ],
 )
-def test_iter_candidate_slot_orders_rejects_invalid_inputs(
-    block_count,
-    soi_slot,
-    eoi_slot,
+def test_iter_viable_slot_orders_rejects_invalid_inputs(
+    arena_blocks,
+    soi_candidate,
+    eoi_candidate,
     max_blocks,
+    message,
 ):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         tuple(
-            iter_candidate_slot_orders(
-                block_count=block_count,
-                soi_slot=soi_slot,
-                eoi_slot=eoi_slot,
+            iter_viable_slot_orders(
+                arena_blocks=arena_blocks,
+                soi_candidate=soi_candidate,
+                eoi_candidate=eoi_candidate,
                 max_blocks=max_blocks,
             )
         )
+
+
+def test_iter_parseable_jpeg_candidates_yields_recovered_candidate_lazily():
+    candidate_iterator = iter_parseable_jpeg_candidates(
+        arena_blocks=_build_shuffled_jpeg_arena(),
+        max_blocks=3,
+    )
+
+    recovered_candidate = next(candidate_iterator)
+
+    assert recovered_candidate.slot_order == (2, 0, 4)
+    assert recovered_candidate.jpeg_bytes == REAL_BASELINE_JPEG
+    with pytest.raises(StopIteration):
+        next(candidate_iterator)
+
+
+def test_find_parseable_jpeg_candidates_wraps_iterator_results_in_tuple():
+    arena_blocks = _build_shuffled_jpeg_arena()
+
+    iterator_results = tuple(
+        iter_parseable_jpeg_candidates(
+            arena_blocks=arena_blocks,
+            max_blocks=3,
+        )
+    )
+    wrapper_results = find_parseable_jpeg_candidates(
+        arena_blocks=arena_blocks,
+        max_blocks=3,
+    )
+
+    assert wrapper_results == iterator_results
 
 
 def test_find_parseable_jpeg_candidates_recovers_shuffled_fragmented_jpeg():

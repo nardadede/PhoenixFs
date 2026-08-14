@@ -1,10 +1,9 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
-from itertools import permutations
 
 from ..jpeg.markers import EOI, SOI
 from ..jpeg.parser import BaselineJpegInfo, parse_baseline_jpeg
-from .assembler import assemble_candidate_bytes
+from .assembler import assemble_candidate_bytes, assemble_candidate_prefix
 from .candidates import MarkerCandidate, find_marker_candidates
 
 
@@ -36,35 +35,45 @@ def is_viable_jpeg_prefix(data: bytes) -> bool:
         return False
     return True
 
-def iter_candidate_slot_orders(
-    block_count: int,
-    soi_slot: int,
-    eoi_slot: int,
+
+def iter_viable_slot_orders(
+    arena_blocks: list[bytes],
+    soi_candidate: MarkerCandidate,
+    eoi_candidate: MarkerCandidate,
     max_blocks: int,
 ) -> Iterator[tuple[int, ...]]:
     """
-    Yield bounded, non-repeating slot orders between SOI and EOI slots.
+    Yield slot orders while pruning structurally invalid JPEG prefixes.
 
-    :param block_count: Number of physical blocks in the arena.
-    :param soi_slot: Slot that must begin every proposed order.
-    :param eoi_slot: Slot that must end every proposed order.
+    :param arena_blocks: Equal-sized blocks in physical arena order.
+    :param soi_candidate: Location of the candidate SOI marker.
+    :param eoi_candidate: Location of the candidate EOI marker.
     :param max_blocks: Maximum number of slots in a proposed order.
-    :return: Slot orders from shortest to longest.
-    :raises ValueError: If the counts or endpoint slots are invalid.
+    :return: Viable slot orders ending with the EOI slot.
+    :raises ValueError: If the arena, candidates, or maximum block count is invalid.
     """
-    if block_count <= 0:
-        raise ValueError("Block count must be positive")
     if max_blocks <= 0:
-        raise ValueError("Maximum block count must be positive")
-    if not 0 <= soi_slot < block_count:
-        raise ValueError("SOI slot is out of bounds")
-    if not 0 <= eoi_slot < block_count:
-        raise ValueError("EOI slot is out of bounds")
+        raise ValueError("Maximum block count must be positive.")
+    if not arena_blocks:
+        raise ValueError("Arena must contain at least one block.")
+    if not 0 <= soi_candidate.slot_index < len(arena_blocks):
+        raise ValueError("SOI slot is out of bounds.")
+    if not 0 <= eoi_candidate.slot_index < len(arena_blocks):
+        raise ValueError("EOI slot is out of bounds.")
 
-    bounded_max_blocks = min(max_blocks, block_count)
+    bounded_max_blocks = min(max_blocks, len(arena_blocks))
+    soi_slot = soi_candidate.slot_index
+    eoi_slot = eoi_candidate.slot_index
+    start_order = (soi_slot,)
 
     if soi_slot == eoi_slot:
-        yield (soi_slot,)
+        prefix_bytes = assemble_candidate_prefix(
+            arena_blocks=arena_blocks,
+            slot_order=start_order,
+            soi_candidate=soi_candidate,
+        )
+        if is_viable_jpeg_prefix(prefix_bytes):
+            yield start_order
         return
 
     if bounded_max_blocks < 2:
@@ -72,45 +81,59 @@ def iter_candidate_slot_orders(
 
     middle_slots = tuple(
         slot
-        for slot in range(block_count)
+        for slot in range(len(arena_blocks))
         if slot not in (soi_slot, eoi_slot)
     )
+    stack = [start_order]
 
-    for order_length in range(2, bounded_max_blocks + 1):
-        middle_count = order_length - 2
-        for middle_order in permutations(middle_slots, middle_count):
-            yield (soi_slot, *middle_order, eoi_slot)
+    while stack:
+        partial_order = stack.pop()
+        prefix_bytes = assemble_candidate_prefix(
+            arena_blocks=arena_blocks,
+            slot_order=partial_order,
+            soi_candidate=soi_candidate,
+        )
+
+        if not is_viable_jpeg_prefix(prefix_bytes):
+            continue
+
+        if len(partial_order) + 1 <= bounded_max_blocks:
+            yield partial_order + (eoi_slot,)
+
+        if len(partial_order) + 2 > bounded_max_blocks:
+            continue
+
+        for middle_slot in reversed(middle_slots):
+            if middle_slot not in partial_order:
+                stack.append(partial_order + (middle_slot,))
 
 
-def find_parseable_jpeg_candidates(
+def iter_parseable_jpeg_candidates(
     arena_blocks: list[bytes],
     max_blocks: int,
-) -> tuple[JpegRecoveryCandidate, ...]:
+) -> Iterator[JpegRecoveryCandidate]:
     """
-    Find JPEG candidates without using a manifest or known slot order.
+    Yield parseable JPEG candidates using viable-prefix pruning.
 
     :param arena_blocks: Equal-sized blocks in physical arena order.
     :param max_blocks: Maximum number of blocks in an attempted JPEG.
-    :return: Structurally valid JPEG candidates in search order.
+    :return: Structurally valid JPEG recovery candidates.
     :raises ValueError: If the arena or maximum block count is invalid.
     """
     if max_blocks <= 0:
-        raise ValueError("Maximum block count must be positive")
+        raise ValueError("Maximum block count must be positive.")
 
     soi_candidates = find_marker_candidates(arena_blocks, SOI)
     eoi_candidates = find_marker_candidates(arena_blocks, EOI)
-    results: list[JpegRecoveryCandidate] = []
 
     for soi_candidate in soi_candidates:
         for eoi_candidate in eoi_candidates:
-            slot_orders = iter_candidate_slot_orders(
-                block_count=len(arena_blocks),
-                soi_slot=soi_candidate.slot_index,
-                eoi_slot=eoi_candidate.slot_index,
+            for slot_order in iter_viable_slot_orders(
+                arena_blocks=arena_blocks,
+                soi_candidate=soi_candidate,
+                eoi_candidate=eoi_candidate,
                 max_blocks=max_blocks,
-            )
-
-            for slot_order in slot_orders:
+            ):
                 try:
                     jpeg_bytes = assemble_candidate_bytes(
                         arena_blocks=arena_blocks,
@@ -125,14 +148,31 @@ def find_parseable_jpeg_candidates(
                 if jpeg_info.jpeg_end_exclusive != len(jpeg_bytes):
                     continue
 
-                results.append(
-                    JpegRecoveryCandidate(
-                        slot_order=slot_order,
-                        soi_candidate=soi_candidate,
-                        eoi_candidate=eoi_candidate,
-                        jpeg_bytes=jpeg_bytes,
-                        jpeg_info=jpeg_info,
-                    )
+                recovery_candidate = JpegRecoveryCandidate(
+                    slot_order=slot_order,
+                    soi_candidate=soi_candidate,
+                    eoi_candidate=eoi_candidate,
+                    jpeg_bytes=jpeg_bytes,
+                    jpeg_info=jpeg_info,
                 )
+                yield recovery_candidate
 
-    return tuple(results)
+
+def find_parseable_jpeg_candidates(
+    arena_blocks: list[bytes],
+    max_blocks: int,
+) -> tuple[JpegRecoveryCandidate, ...]:
+    """
+    Find JPEG candidates without using a manifest or known slot order.
+
+    :param arena_blocks: Equal-sized blocks in physical arena order.
+    :param max_blocks: Maximum number of blocks in an attempted JPEG.
+    :return: Structurally valid JPEG candidates in search order.
+    :raises ValueError: If the arena or maximum block count is invalid.
+    """
+    return tuple(
+        iter_parseable_jpeg_candidates(
+            arena_blocks=arena_blocks,
+            max_blocks=max_blocks,
+        )
+    )
