@@ -1,7 +1,11 @@
 import pytest
 
 from src.phoenixFs.fat32.boot_sector import Fat32BootSector
-from src.phoenixFs.fat32.layout import Fat32Layout, calculate_fat32_layout
+from src.phoenixFs.fat32.layout import (
+    Fat32Layout,
+    calculate_fat32_layout,
+    cluster_to_byte_offset,
+)
 
 
 def _build_boot_sector(
@@ -145,3 +149,38 @@ def test_calculate_fat32_layout_rejects_root_cluster_outside_data_region():
             _build_boot_sector(root_directory_cluster=124_748),
             volume_start_byte_offset=0,
         )
+
+
+def _build_layout() -> Fat32Layout:
+    return Fat32Layout(
+        volume_start_byte_offset=1_024,
+        fat_start_byte_offset=2_048,
+        data_start_byte_offset=8_192,
+        cluster_size_bytes=4_096,
+        data_cluster_count=10,
+    )
+
+
+def test_cluster_to_byte_offset_maps_cluster_two_to_data_start():
+    assert cluster_to_byte_offset(_build_layout(), 2) == 8_192
+
+
+def test_cluster_to_byte_offset_advances_by_cluster_size():
+    assert cluster_to_byte_offset(_build_layout(), 5) == 20_480
+
+
+def test_cluster_to_byte_offset_accepts_last_data_cluster():
+    assert cluster_to_byte_offset(_build_layout(), 11) == 45_056
+
+
+@pytest.mark.parametrize("cluster_number", [-1, 0, 1])
+def test_cluster_to_byte_offset_rejects_reserved_cluster_numbers(
+    cluster_number,
+):
+    with pytest.raises(ValueError, match="must be at least 2"):
+        cluster_to_byte_offset(_build_layout(), cluster_number)
+
+
+def test_cluster_to_byte_offset_rejects_cluster_beyond_data_region():
+    with pytest.raises(ValueError, match="exceeds the data region"):
+        cluster_to_byte_offset(_build_layout(), 12)
