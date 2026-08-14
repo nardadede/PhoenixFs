@@ -2,6 +2,8 @@ from dataclasses import dataclass
 
 FAT32_PARTITION_TYPES = frozenset({0x0B, 0x0C})
 GPT_PROTECTIVE_PARTITION_TYPE = 0xEE
+
+
 @dataclass(frozen=True, slots=True)
 class MbrPartitionEntry:
     entry_index: int
@@ -19,7 +21,7 @@ def parse_mbr_partition_table(
     :param data: Bytes beginning at LBA 0 of an MBR disk.
     :return: Non-empty MBR partition entries in table order.
     :raises EOFError: If fewer than 512 bytes are available.
-    :raises ValueError: If the MBR signature is invalid.
+    :raises ValueError: If the MBR signature or a partition entry is invalid.
     """
     if len(data) < 512:
         raise EOFError("MBR must contain at least 512 bytes.")
@@ -33,8 +35,19 @@ def parse_mbr_partition_table(
         partition_type = data[entry_offset + 4]
         start_lba = int.from_bytes(data[entry_offset + 8 : entry_offset + 12], byteorder="little")
         sector_count = int.from_bytes(data[entry_offset + 12 : entry_offset + 16], byteorder="little")
-        if partition_type == 0 or sector_count == 0:
+        if boot_indicator not in (0x00, 0x80):
+            raise ValueError("Invalid MBR boot indicator.")
+
+        if partition_type == 0 and start_lba == 0 and sector_count == 0:
             continue
+
+        if partition_type == 0:
+            raise ValueError("MBR partition type must be non-zero.")
+        if sector_count == 0:
+            raise ValueError("MBR partition sector count must be positive.")
+        if start_lba == 0:
+            raise ValueError("MBR partition start LBA must be positive.")
+
         bootable = boot_indicator == 0x80
         entry = MbrPartitionEntry(
             entry_index=entry_index,

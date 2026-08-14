@@ -66,21 +66,38 @@ def test_parse_mbr_partition_table_returns_empty_tuple_for_empty_table():
     assert parse_mbr_partition_table(_build_mbr()) == ()
 
 
-@pytest.mark.parametrize(
-    "entry",
-    [
-        (0x00, 0x00, 2048, 65536),
-        (0x00, 0x0C, 2048, 0),
-    ],
-)
-def test_parse_mbr_partition_table_ignores_empty_entries(entry):
-    assert parse_mbr_partition_table(_build_mbr((entry,))) == ()
-
-
-def test_parse_mbr_partition_table_treats_non_0x80_indicator_as_not_bootable():
-    data = _build_mbr(((0x01, 0x0C, 2048, 65536),))
+def test_parse_mbr_partition_table_treats_0x00_indicator_as_not_bootable():
+    data = _build_mbr(((0x00, 0x0C, 2048, 65536),))
 
     assert parse_mbr_partition_table(data)[0].bootable is False
+
+
+def test_parse_mbr_partition_table_rejects_nonstandard_boot_indicator():
+    data = _build_mbr(((0x01, 0x0C, 2048, 65536),))
+
+    with pytest.raises(ValueError, match="Invalid MBR boot indicator"):
+        parse_mbr_partition_table(data)
+
+
+def test_parse_mbr_partition_table_rejects_zero_type_with_nonzero_fields():
+    data = _build_mbr(((0x00, 0x00, 2048, 65536),))
+
+    with pytest.raises(ValueError, match="partition type must be non-zero"):
+        parse_mbr_partition_table(data)
+
+
+def test_parse_mbr_partition_table_rejects_zero_sector_count_for_used_entry():
+    data = _build_mbr(((0x00, 0x0C, 2048, 0),))
+
+    with pytest.raises(ValueError, match="sector count must be positive"):
+        parse_mbr_partition_table(data)
+
+
+def test_parse_mbr_partition_table_rejects_zero_start_lba_for_used_entry():
+    data = _build_mbr(((0x00, 0x0C, 0, 65536),))
+
+    with pytest.raises(ValueError, match="start LBA must be positive"):
+        parse_mbr_partition_table(data)
 
 
 def test_parse_mbr_partition_table_preserves_gpt_protective_entry():
