@@ -4,11 +4,88 @@ from src.phoenixFs.fat32.directory import (
     FAT32_DELETED_ENTRY_MARKER,
     FAT32_MAX_DIRECTORY_SIZE,
     Fat32DirectoryEntry,
+    Fat32DirectoryEntryKind,
+    classify_fat32_directory_entry,
     iter_fat32_short_directory_entries,
     parse_fat32_short_directory_entry,
     read_fat32_directory_data,
 )
 from src.phoenixFs.fat32.layout import Fat32Layout
+
+
+def _build_parsed_directory_entry(
+    *,
+    attributes: int,
+    deleted: bool = False,
+) -> Fat32DirectoryEntry:
+    return Fat32DirectoryEntry(
+        raw_short_name=b"PHOTO   JPG",
+        attributes=attributes,
+        first_cluster=2,
+        file_size=100,
+        deleted=deleted,
+    )
+
+
+@pytest.mark.parametrize("attributes", [0x00, 0x01, 0x20, 0x21])
+def test_classify_fat32_directory_entry_identifies_regular_file(attributes):
+    entry = _build_parsed_directory_entry(attributes=attributes)
+
+    assert (
+        classify_fat32_directory_entry(entry)
+        is Fat32DirectoryEntryKind.REGULAR_FILE
+    )
+
+
+@pytest.mark.parametrize("attributes", [0x10, 0x30])
+def test_classify_fat32_directory_entry_identifies_directory(attributes):
+    entry = _build_parsed_directory_entry(attributes=attributes)
+
+    assert (
+        classify_fat32_directory_entry(entry)
+        is Fat32DirectoryEntryKind.DIRECTORY
+    )
+
+
+def test_classify_fat32_directory_entry_identifies_volume_label():
+    entry = _build_parsed_directory_entry(attributes=0x08)
+
+    assert (
+        classify_fat32_directory_entry(entry)
+        is Fat32DirectoryEntryKind.VOLUME_LABEL
+    )
+
+
+def test_classify_fat32_directory_entry_preserves_deleted_entry_type():
+    entry = _build_parsed_directory_entry(
+        attributes=0x20,
+        deleted=True,
+    )
+
+    assert (
+        classify_fat32_directory_entry(entry)
+        is Fat32DirectoryEntryKind.REGULAR_FILE
+    )
+
+
+@pytest.mark.parametrize("attributes", [0x0F, 0x4F, 0x8F, 0xCF])
+def test_classify_fat32_directory_entry_rejects_long_name_attributes(
+    attributes,
+):
+    entry = _build_parsed_directory_entry(attributes=attributes)
+
+    with pytest.raises(ValueError, match="Long file name attributes"):
+        classify_fat32_directory_entry(entry)
+
+
+@pytest.mark.parametrize("attributes", [0x18, 0x38, 0xD8])
+def test_classify_fat32_directory_entry_rejects_conflicting_type_bits(
+    attributes,
+):
+    entry = _build_parsed_directory_entry(attributes=attributes)
+
+    with pytest.raises(ValueError, match="both a directory and a volume label"):
+        classify_fat32_directory_entry(entry)
 
 
 def _build_short_directory_entry(

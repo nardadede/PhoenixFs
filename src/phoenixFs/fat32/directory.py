@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from .clusters import read_cluster
 from .fat import FAT32_RESERVED_MIN, read_fat32_cluster_chain
 from .layout import Fat32Layout
+from enum import Enum
 
 FAT32_DIRECTORY_ENTRY_SIZE = 32
 FAT32_END_OF_DIRECTORY_MARKER = 0x00
@@ -10,6 +11,14 @@ FAT32_DELETED_ENTRY_MARKER = 0xE5
 FAT32_LONG_FILE_NAME_ATTRIBUTE = 0x0F
 FAT32_LONG_FILE_NAME_ATTRIBUTE_MASK = 0x3F
 FAT32_MAX_DIRECTORY_SIZE = 65_536 * FAT32_DIRECTORY_ENTRY_SIZE
+FAT32_VOLUME_ID_ATTRIBUTE = 0x08
+FAT32_DIRECTORY_ATTRIBUTE = 0x10
+FAT32_ENTRY_TYPE_MASK = 0x18
+
+class Fat32DirectoryEntryKind(Enum):
+    REGULAR_FILE = "regular_file"
+    DIRECTORY = "directory"
+    VOLUME_LABEL = "volume_label"
 
 @dataclass(frozen=True, slots=True)
 class Fat32DirectoryEntry:
@@ -19,6 +28,34 @@ class Fat32DirectoryEntry:
     file_size: int
     deleted: bool
 
+def classify_fat32_directory_entry(
+    entry: Fat32DirectoryEntry,
+) -> Fat32DirectoryEntryKind:
+    """
+    Classify a parsed FAT32 short directory entry.
+
+    :param entry: Parsed FAT32 short directory entry.
+    :return: The type represented by the entry attributes.
+    :raises ValueError: If the attributes represent an invalid entry type.
+    """
+    if (
+        entry.attributes & FAT32_LONG_FILE_NAME_ATTRIBUTE_MASK
+    ) == FAT32_LONG_FILE_NAME_ATTRIBUTE:
+        raise ValueError(
+            "Long file name attributes cannot be classified as a short "
+            "directory entry."
+        )
+
+    entry_type = entry.attributes & FAT32_ENTRY_TYPE_MASK
+    if entry_type == 0:
+        return Fat32DirectoryEntryKind.REGULAR_FILE
+    if entry_type == FAT32_DIRECTORY_ATTRIBUTE:
+        return Fat32DirectoryEntryKind.DIRECTORY
+    if entry_type == FAT32_VOLUME_ID_ATTRIBUTE:
+        return Fat32DirectoryEntryKind.VOLUME_LABEL
+    raise ValueError(
+        "FAT32 directory entry cannot be both a directory and a volume label."
+    )
 
 def parse_fat32_short_directory_entry(
     entry_data: bytes,
