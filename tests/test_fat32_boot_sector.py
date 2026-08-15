@@ -50,6 +50,50 @@ def test_parse_fat32_boot_sector_returns_expected_fields():
     )
 
 
+@pytest.mark.parametrize("bytes_per_sector", [512, 1024, 2048, 4096])
+def test_parse_fat32_boot_sector_accepts_supported_sector_sizes(
+    bytes_per_sector,
+):
+    data = _replace_little_endian(
+        _build_fat32_boot_sector_bytes(),
+        offset=11,
+        size=2,
+        value=bytes_per_sector,
+    )
+
+    assert parse_fat32_boot_sector(data).bytes_per_sector == bytes_per_sector
+
+
+@pytest.mark.parametrize(
+    "sectors_per_cluster",
+    [1, 2, 4, 8, 16, 32, 64, 128],
+)
+def test_parse_fat32_boot_sector_accepts_supported_cluster_sizes(
+    sectors_per_cluster,
+):
+    data = _replace_little_endian(
+        _build_fat32_boot_sector_bytes(),
+        offset=13,
+        size=1,
+        value=sectors_per_cluster,
+    )
+
+    result = parse_fat32_boot_sector(data)
+
+    assert result.sectors_per_cluster == sectors_per_cluster
+
+
+def test_parse_fat32_boot_sector_accepts_single_fat():
+    data = _replace_little_endian(
+        _build_fat32_boot_sector_bytes(),
+        offset=16,
+        size=1,
+        value=1,
+    )
+
+    assert parse_fat32_boot_sector(data).fat_count == 1
+
+
 def test_parse_fat32_boot_sector_rejects_truncated_data():
     with pytest.raises(EOFError, match="at least 512 bytes"):
         parse_fat32_boot_sector(b"\x00" * 511)
@@ -165,6 +209,21 @@ def test_read_fat32_partition_boot_sector_rejects_boot_sector_beyond_partition()
             entry,
             logical_sector_size=256,
         )
+
+
+def test_read_fat32_partition_boot_sector_accepts_exact_partition_boundary():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=1,
+        sector_count=1,
+    )
+    disk_data = b"\x00" * 512 + _build_fat32_boot_sector_bytes()
+
+    result = read_fat32_partition_boot_sector(disk_data, entry)
+
+    assert result.bytes_per_sector == 512
 
 
 def test_read_fat32_partition_boot_sector_rejects_invalid_boot_sector():

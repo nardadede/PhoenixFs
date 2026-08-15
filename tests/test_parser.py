@@ -13,7 +13,9 @@ from src.phoenixFs.jpeg.parser import (
     read_segment_payload,
     read_sof0_component_ids,
     read_sof0_dimensions,
+    read_sof0_quantization_table_ids,
     read_sos_component_ids,
+    read_sos_huffman_table_ids,
     read_sos_scan_start,
     validate_baseline_jpeg_structure,
 )
@@ -169,6 +171,11 @@ def test_read_dqt_table_ids_returns_all_defined_tables():
     assert read_dqt_table_ids(_build_dqt(table_ids=(0, 1)), 0) == {0, 1}
 
 
+def test_read_dqt_table_ids_rejects_non_dqt_marker():
+    with pytest.raises(ValueError, match="Marker is not a DQT segment"):
+        read_dqt_table_ids(bytes.fromhex("FF C4"), 0)
+
+
 def test_read_dqt_table_ids_rejects_empty_payload():
     with pytest.raises(ValueError, match="at least one table"):
         read_dqt_table_ids(bytes.fromhex("FF DB 00 02"), 0)
@@ -203,6 +210,11 @@ def test_read_dht_table_ids_returns_all_defined_tables():
     assert read_dht_table_ids(_build_dht(), 0) == expected
 
 
+def test_read_dht_table_ids_rejects_non_dht_marker():
+    with pytest.raises(ValueError, match="Marker is not a DHT segment"):
+        read_dht_table_ids(bytes.fromhex("FF DB"), 0)
+
+
 def test_read_dht_table_ids_rejects_empty_payload():
     with pytest.raises(ValueError, match="at least one table"):
         read_dht_table_ids(bytes.fromhex("FF C4 00 02"), 0)
@@ -226,6 +238,19 @@ def test_read_dht_table_ids_rejects_table_without_symbols():
     data = bytes.fromhex("FF C4 00 13") + payload
 
     with pytest.raises(ValueError, match="at least one symbol"):
+        read_dht_table_ids(data, 0)
+
+
+def test_read_dht_table_ids_rejects_more_than_256_symbols():
+    payload = bytes([0, 255, 2]) + bytes(14)
+    segment_length = len(payload) + 2
+    data = (
+        bytes.fromhex("FF C4")
+        + segment_length.to_bytes(2, byteorder="big")
+        + payload
+    )
+
+    with pytest.raises(ValueError, match="too many symbols"):
         read_dht_table_ids(data, 0)
 
 
@@ -587,6 +612,28 @@ def test_read_sof0_component_ids_rejects_duplicates():
         read_sof0_component_ids(data, 0)
 
 
+def test_read_sof0_quantization_table_ids_returns_referenced_tables():
+    assert read_sof0_quantization_table_ids(_build_sof0(), 0) == {0, 1}
+
+
+def test_read_sof0_quantization_table_ids_collapses_duplicate_references():
+    data = _build_sof0(
+        components=bytes.fromhex("01 22 00 02 11 00 03 11 00"),
+    )
+
+    assert read_sof0_quantization_table_ids(data, 0) == {0}
+
+
+def test_read_sof0_quantization_table_ids_rejects_invalid_table_id():
+    data = _build_sof0(
+        component_count=1,
+        components=bytes.fromhex("01 11 04"),
+    )
+
+    with pytest.raises(ValueError, match="must be between 0 and 3"):
+        read_sof0_quantization_table_ids(data, 0)
+
+
 def test_iter_header_segments_yields_segments_through_sos():
     data = bytes.fromhex(
         "FF D8 "
@@ -763,6 +810,33 @@ def test_read_sos_component_ids_rejects_duplicates():
 
     with pytest.raises(ValueError, match="selectors must be unique"):
         read_sos_component_ids(data, 0)
+
+
+def test_read_sos_huffman_table_ids_returns_referenced_tables():
+    expected = {(0, 0), (1, 0), (0, 1), (1, 1)}
+
+    assert read_sos_huffman_table_ids(_build_sos(), 0) == expected
+
+
+def test_read_sos_huffman_table_ids_collapses_duplicate_references():
+    data = _build_sos(
+        component_selectors=bytes.fromhex("01 00 02 00 03 00"),
+    )
+
+    assert read_sos_huffman_table_ids(data, 0) == {(0, 0), (1, 0)}
+
+
+@pytest.mark.parametrize("table_selector", [0x40, 0x04])
+def test_read_sos_huffman_table_ids_rejects_invalid_table_id(
+    table_selector,
+):
+    data = _build_sos(
+        scan_component_count=1,
+        component_selectors=bytes([1, table_selector]),
+    )
+
+    with pytest.raises(ValueError, match="must be between 0 and 3"):
+        read_sos_huffman_table_ids(data, 0)
 
 
 def test_find_scan_end_returns_eoi_marker_offset():

@@ -63,6 +63,22 @@ def test_parse_mbr_partition_table_preserves_table_indexes_around_empty_entry():
     assert tuple(entry.partition_type for entry in entries) == (0x0B, 0x07)
 
 
+def test_parse_mbr_partition_table_reads_populated_fourth_entry():
+    data = _build_mbr(
+        (
+            (0x00, 0x00, 0, 0),
+            (0x00, 0x00, 0, 0),
+            (0x00, 0x00, 0, 0),
+            (0x00, 0x0C, 2048, 65536),
+        )
+    )
+
+    entry = parse_mbr_partition_table(data)[0]
+
+    assert entry.entry_index == 3
+    assert entry.partition_type == 0x0C
+
+
 def test_parse_mbr_partition_table_returns_empty_tuple_for_empty_table():
     assert parse_mbr_partition_table(_build_mbr()) == ()
 

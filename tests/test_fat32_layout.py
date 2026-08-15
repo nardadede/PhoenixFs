@@ -108,6 +108,23 @@ def test_calculate_fat32_layout_rejects_cluster_count_above_fat32_limit():
         )
 
 
+def test_calculate_fat32_layout_accepts_maximum_supported_cluster_count():
+    data_cluster_count = 0x0FFFFFF5
+    sectors_per_fat = 2_097_152
+    first_data_sector = 32 + 2 * sectors_per_fat
+
+    layout = calculate_fat32_layout(
+        _build_boot_sector(
+            total_sectors=first_data_sector + data_cluster_count,
+            sectors_per_cluster=1,
+            sectors_per_fat=sectors_per_fat,
+        ),
+        volume_start_byte_offset=0,
+    )
+
+    assert layout.data_cluster_count == data_cluster_count
+
+
 def test_calculate_fat32_layout_accepts_exact_fat_entry_capacity():
     sectors_per_fat = 512
     first_data_sector = 32 + 2 * sectors_per_fat
@@ -149,6 +166,15 @@ def test_calculate_fat32_layout_rejects_root_cluster_outside_data_region():
             _build_boot_sector(root_directory_cluster=124_748),
             volume_start_byte_offset=0,
         )
+
+
+def test_calculate_fat32_layout_accepts_root_at_last_data_cluster():
+    layout = calculate_fat32_layout(
+        _build_boot_sector(root_directory_cluster=124_747),
+        volume_start_byte_offset=0,
+    )
+
+    assert layout.data_cluster_count == 124_746
 
 
 def _build_layout() -> Fat32Layout:
