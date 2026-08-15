@@ -78,13 +78,13 @@ def read_fat32_partition_boot_sector(
     logical_sector_size: int = 512,
 ) -> Fat32BootSector:
     """
-    Read and parse the boot sector of an MBR FAT32 partition.
+    Read, parse, and validate the boot sector of an MBR FAT32 partition..
 
     :param disk_data: Complete disk image bytes beginning at LBA 0.
     :param entry: MBR partition entry identifying the FAT32 volume.
     :param logical_sector_size: Number of bytes in one disk logical sector.
     :return: Parsed and validated FAT32 boot-sector information.
-    :raises ValueError: If the partition type or boot sector is invalid.
+    :raises ValueError: If the partition type, boot sector, or declared volume size is invalid.
     :raises EOFError: If the partition or boot sector exceeds available data.
     """
     if entry.partition_type not in FAT32_PARTITION_TYPES:
@@ -97,4 +97,9 @@ def read_fat32_partition_boot_sector(
     boot_sector_end = partition_start + 512
     if boot_sector_end > partition_end:
         raise EOFError("FAT32 boot sector exceeds the partition boundary.")
-    return parse_fat32_boot_sector(disk_data[partition_start:boot_sector_end])
+    boot_sector = parse_fat32_boot_sector(disk_data[partition_start:boot_sector_end])
+    partition_size = partition_end - partition_start
+    volume_size = boot_sector.total_sectors * boot_sector.bytes_per_sector
+    if volume_size > partition_size:
+        raise ValueError("FAT32 volume exceeds the MBR partition size.")
+    return boot_sector

@@ -8,7 +8,9 @@ from src.phoenixFs.fat32.boot_sector import (
 from src.phoenixFs.partition.mbr import MbrPartitionEntry
 
 
-def _build_fat32_boot_sector_bytes() -> bytes:
+def _build_fat32_boot_sector_bytes(
+    total_sectors: int = 1_000_000,
+) -> bytes:
     data = bytearray(512)
     data[11:13] = (512).to_bytes(2, byteorder="little")
     data[13] = 8
@@ -17,7 +19,7 @@ def _build_fat32_boot_sector_bytes() -> bytes:
     data[17:19] = (0).to_bytes(2, byteorder="little")
     data[19:21] = (0).to_bytes(2, byteorder="little")
     data[22:24] = (0).to_bytes(2, byteorder="little")
-    data[32:36] = (1_000_000).to_bytes(4, byteorder="little")
+    data[32:36] = total_sectors.to_bytes(4, byteorder="little")
     data[36:40] = (1_000).to_bytes(4, byteorder="little")
     data[42:44] = (0).to_bytes(2, byteorder="little")
     data[44:48] = (2).to_bytes(4, byteorder="little")
@@ -153,7 +155,7 @@ def test_read_fat32_partition_boot_sector_reads_supported_partition_types(
     )
     disk_data = (
         b"\x00" * 1024
-        + _build_fat32_boot_sector_bytes()
+        + _build_fat32_boot_sector_bytes(total_sectors=2)
         + b"\x00" * 512
     )
 
@@ -162,7 +164,7 @@ def test_read_fat32_partition_boot_sector_reads_supported_partition_types(
         sectors_per_cluster=8,
         reserved_sector_count=32,
         fat_count=2,
-        total_sectors=1_000_000,
+        total_sectors=2,
         sectors_per_fat=1_000,
         root_directory_cluster=2,
     )
@@ -219,11 +221,31 @@ def test_read_fat32_partition_boot_sector_accepts_exact_partition_boundary():
         start_lba=1,
         sector_count=1,
     )
-    disk_data = b"\x00" * 512 + _build_fat32_boot_sector_bytes()
+    disk_data = (
+        b"\x00" * 512
+        + _build_fat32_boot_sector_bytes(total_sectors=1)
+    )
 
     result = read_fat32_partition_boot_sector(disk_data, entry)
 
     assert result.bytes_per_sector == 512
+
+
+def test_read_fat32_partition_boot_sector_rejects_volume_beyond_partition():
+    entry = MbrPartitionEntry(
+        entry_index=0,
+        bootable=False,
+        partition_type=0x0C,
+        start_lba=1,
+        sector_count=1,
+    )
+    disk_data = (
+        b"\x00" * 512
+        + _build_fat32_boot_sector_bytes(total_sectors=2)
+    )
+
+    with pytest.raises(ValueError, match="volume exceeds the MBR partition"):
+        read_fat32_partition_boot_sector(disk_data, entry)
 
 
 def test_read_fat32_partition_boot_sector_rejects_invalid_boot_sector():
