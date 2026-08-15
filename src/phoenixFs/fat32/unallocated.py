@@ -1,0 +1,63 @@
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+from .clusters import read_cluster
+from .fat import Fat32EntryKind, classify_fat32_entry, read_fat32_entry
+from .layout import Fat32Layout
+
+@dataclass(frozen=True, slots=True)
+class Fat32ClusterCandidate:
+    cluster_number: int
+    data: bytes
+
+def iter_free_fat32_clusters(
+    disk_data: bytes,
+    layout: Fat32Layout,
+) -> Iterator[Fat32ClusterCandidate]:
+    """
+    Yield free FAT32 data clusters as recovery candidates.
+
+    :param disk_data: Complete disk image bytes.
+    :param layout: Calculated FAT32 volume layout.
+    :return: An iterator of free clusters and their data.
+    :raises EOFError: If a required FAT entry or cluster is incomplete.
+    """
+    for cluster_number in range(2, layout.data_cluster_count + 2):
+        entry_value = read_fat32_entry(
+            disk_data=disk_data,
+            layout=layout,
+            cluster_number=cluster_number,
+        )
+        entry_type = classify_fat32_entry(entry_value)
+        if entry_type is not Fat32EntryKind.FREE:
+            continue
+        cluster_data = read_cluster(
+            disk_data=disk_data,
+            layout=layout,
+            cluster_number=cluster_number,
+        )
+        yield Fat32ClusterCandidate(
+            cluster_number=cluster_number,
+            data=cluster_data,
+        )
+
+def iter_nonzero_free_fat32_clusters(
+    disk_data: bytes,
+    layout: Fat32Layout,
+) -> Iterator[Fat32ClusterCandidate]:
+    """
+    Yield free FAT32 clusters containing at least one non-zero byte.
+
+    :param disk_data: Complete disk image bytes.
+    :param layout: Calculated FAT32 volume layout.
+    :return: An iterator of non-zero free cluster candidates.
+    :raises EOFError: If a required FAT entry or cluster is incomplete.
+    """
+    free_clusters = iter_free_fat32_clusters(
+        disk_data=disk_data,
+        layout=layout,
+    )
+    for candidate in free_clusters:
+        if not any(candidate.data):
+            continue
+        yield candidate
