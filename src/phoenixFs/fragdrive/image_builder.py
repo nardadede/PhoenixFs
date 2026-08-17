@@ -121,4 +121,37 @@ def build_fat32_boot_sector(
     boot_sector[510:512] = b"\x55\xAA"
     return bytes(boot_sector)
 
-    
+def build_fat32_fsinfo_sector(
+    geometry: Fat32ImageGeometry,
+) -> bytes:
+    """
+    Build the FAT32 FSInfo sector for the generated volume.
+
+    :param geometry: Calculated FAT32 disk-image geometry.
+    :return: Complete FAT32 FSInfo-sector bytes.
+    :raises ValueError: If the geometry cannot contain a valid FSInfo sector.
+    """
+    if geometry.boot_sector.bytes_per_sector not in (512, 1024, 2048, 4096):
+        raise ValueError("Invalid bytes per sector.")
+    if geometry.boot_sector.reserved_sector_count <= 1:
+        raise ValueError("FAT32 reserved sector count must include sector 1 for FSInfo.")
+    boot = geometry.boot_sector
+    empty_sector = bytearray(boot.bytes_per_sector)
+    empty_sector[0:4] = (0x41615252).to_bytes(4, byteorder="little")
+    empty_sector[484:488] = (0x61417272).to_bytes(
+        4,
+        byteorder="little",
+    )
+    empty_sector[488:492] = (0xFFFFFFFF).to_bytes(
+        4,
+        byteorder="little",
+    )
+    empty_sector[492:496] = (0xFFFFFFFF).to_bytes(
+        4,
+        byteorder="little",
+    )
+    empty_sector[508:512] = (0xAA550000).to_bytes(
+        4,
+        byteorder="little",
+    )
+    return bytes(empty_sector)

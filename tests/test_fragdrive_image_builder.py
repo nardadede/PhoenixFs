@@ -1,3 +1,4 @@
+import inspect
 import re
 from dataclasses import replace
 
@@ -10,6 +11,7 @@ from src.phoenixFs.fragdrive.geometry import (
 )
 from src.phoenixFs.fragdrive.image_builder import (
     build_fat32_boot_sector,
+    build_fat32_fsinfo_sector,
     build_mbr_sector,
 )
 from src.phoenixFs.partition.mbr import (
@@ -646,3 +648,89 @@ def test_build_fat32_boot_sector_rejects_hidden_sector_count_above_u32():
         ),
     ):
         build_fat32_boot_sector(geometry)
+
+
+def test_build_fat32_fsinfo_sector_has_geometry_only_signature():
+    parameters = inspect.signature(
+        build_fat32_fsinfo_sector
+    ).parameters
+
+    assert tuple(parameters) == ("geometry",)
+
+
+@pytest.mark.parametrize("bytes_per_sector", [512, 1_024, 2_048, 4_096])
+def test_build_fat32_fsinfo_sector_writes_exact_layout_for_all_sector_sizes(
+    bytes_per_sector,
+):
+    geometry = calculate_fat32_image_geometry(
+        bytes_per_sector=bytes_per_sector,
+        sectors_per_cluster=1,
+    )
+    expected = bytearray(bytes_per_sector)
+    expected[0:4] = (0x41615252).to_bytes(4, byteorder="little")
+    expected[484:488] = (0x61417272).to_bytes(
+        4,
+        byteorder="little",
+    )
+    expected[488:492] = (0xFFFFFFFF).to_bytes(
+        4,
+        byteorder="little",
+    )
+    expected[492:496] = (0xFFFFFFFF).to_bytes(
+        4,
+        byteorder="little",
+    )
+    expected[508:512] = (0xAA550000).to_bytes(
+        4,
+        byteorder="little",
+    )
+
+    sector = build_fat32_fsinfo_sector(geometry)
+
+    assert type(sector) is bytes
+    assert len(sector) == bytes_per_sector
+    assert sector == bytes(expected)
+    assert sector[512:] == bytes(bytes_per_sector - 512)
+
+
+def test_build_fat32_fsinfo_sector_uses_unknown_free_cluster_hints():
+    sector = build_fat32_fsinfo_sector(
+        calculate_fat32_image_geometry()
+    )
+
+    assert int.from_bytes(sector[488:492], byteorder="little") == 0xFFFFFFFF
+    assert int.from_bytes(sector[492:496], byteorder="little") == 0xFFFFFFFF
+
+
+@pytest.mark.parametrize("bytes_per_sector", [0, 256, 8_192])
+def test_build_fat32_fsinfo_sector_rejects_invalid_bytes_per_sector(
+    bytes_per_sector,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        bytes_per_sector=bytes_per_sector,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error("Invalid bytes per sector."),
+    ):
+        build_fat32_fsinfo_sector(geometry)
+
+
+@pytest.mark.parametrize("reserved_sector_count", [-1, 0, 1])
+def test_build_fat32_fsinfo_sector_rejects_missing_fsinfo_reserved_sector(
+    reserved_sector_count,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        reserved_sector_count=reserved_sector_count,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 reserved sector count must include sector 1 for FSInfo."
+        ),
+    ):
+        build_fat32_fsinfo_sector(geometry)
