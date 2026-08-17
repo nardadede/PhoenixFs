@@ -40,3 +40,85 @@ def build_mbr_sector(
     mbr_sector[entry_offset + 12 : entry_offset + 16] = entry.sector_count.to_bytes(4, byteorder="little")
     mbr_sector[510:512] = b"\x55\xAA"
     return bytes(mbr_sector)
+
+def build_fat32_boot_sector(
+    geometry: Fat32ImageGeometry,
+) -> bytes:
+    """
+    Build the FAT32 volume boot sector described by the image geometry.
+
+    :param geometry: Calculated FAT32 disk-image geometry.
+    :return: Complete FAT32 boot-sector bytes.
+    :raises ValueError: If the geometry cannot be serialized as a FAT32 boot sector.
+    """
+    boot = geometry.boot_sector
+    entry = geometry.partition_entry
+    if boot.bytes_per_sector not in (512, 1024, 2048, 4096):
+        raise ValueError("Invalid bytes per sector.")
+    if boot.sectors_per_cluster not in (1, 2, 4, 8, 16, 32, 64, 128):
+        raise ValueError("Invalid sectors per cluster.")
+    cluster_size_bytes = boot.bytes_per_sector * boot.sectors_per_cluster
+    if cluster_size_bytes > 32_768:
+        raise ValueError("FAT32 cluster size must not exceed 32768 bytes.")
+    if boot.reserved_sector_count < 7:
+        raise ValueError("FAT32 reserved sector count must be at least 7.")
+    if boot.reserved_sector_count > 0xFFFF:
+        raise ValueError("FAT32 reserved sector count exceeds the 16-bit field size.")
+    if boot.fat_count not in (1, 2):
+        raise ValueError("FAT count must be 1 or 2.")
+    if boot.total_sectors <= 0:
+        raise ValueError("FAT32 total sector count must be positive.")
+    if boot.total_sectors > 0xFFFFFFFF:
+        raise ValueError("FAT32 total sector count exceeds the 32-bit field size.")
+    if boot.sectors_per_fat <= 0:
+        raise ValueError("FAT32 sectors per FAT must be positive.")
+    if boot.sectors_per_fat > 0xFFFFFFFF:
+        raise ValueError("FAT32 sectors per FAT exceeds the 32-bit field size.")
+    if boot.root_directory_cluster < 2:
+        raise ValueError("FAT32 root directory cluster must be at least 2.")
+    if boot.root_directory_cluster > 0x0FFFFFEF:
+        raise ValueError("FAT32 root directory cluster exceeds the supported maximum.")
+    if entry.start_lba <= 0:
+        raise ValueError("Partition start LBA must be positive.")
+    if entry.start_lba > 0xFFFFFFFF:
+        raise ValueError("FAT32 hidden sector count exceeds the 32-bit field size.")
+    volume_size_bytes = boot.total_sectors * boot.bytes_per_sector
+    if volume_size_bytes > geometry.partition_size_bytes:
+        raise ValueError("FAT32 volume exceeds the generated partition size.")
+    boot_sector = bytearray(boot.bytes_per_sector)
+    boot_sector[0:3] = b"\xEB\x58\x90"
+    boot_sector[3:11] = b"PHOENIX "
+    boot_sector[11:13] = boot.bytes_per_sector.to_bytes(
+        2,
+        byteorder="little",
+    )
+    boot_sector[13] = boot.sectors_per_cluster
+    boot_sector[14:16] = boot.reserved_sector_count.to_bytes(
+        2,
+        byteorder="little",
+    )
+    boot_sector[16] = boot.fat_count
+    boot_sector[21] = 0xF8
+    boot_sector[24:26] = (63).to_bytes(2, byteorder="little")
+    boot_sector[26:28] = (255).to_bytes(2, byteorder="little")
+    boot_sector[28:32] = entry.start_lba.to_bytes(4, byteorder="little")
+    boot_sector[32:36] = boot.total_sectors.to_bytes(4, byteorder="little")
+    boot_sector[36:40] = boot.sectors_per_fat.to_bytes(
+        4,
+        byteorder="little",
+    )
+    boot_sector[44:48] = boot.root_directory_cluster.to_bytes(
+        4,
+        byteorder="little",
+    )
+    boot_sector[48:50] = (1).to_bytes(2, byteorder="little")
+    boot_sector[50:52] = (6).to_bytes(2, byteorder="little")
+    boot_sector[64] = 0x80
+    boot_sector[66] = 0x29
+    boot_sector[67:71] = (0x53464850).to_bytes(4, byteorder="little")
+    boot_sector[71:82] = b"PHOENIXFS  "
+    boot_sector[82:90] = b"FAT32   "
+    boot_sector[510:512] = b"\x55\xAA"
+    return bytes(boot_sector)
+
+    

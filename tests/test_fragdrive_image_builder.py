@@ -3,11 +3,15 @@ from dataclasses import replace
 
 import pytest
 
+from src.phoenixFs.fat32.boot_sector import parse_fat32_boot_sector
 from src.phoenixFs.fragdrive.geometry import (
     Fat32ImageGeometry,
     calculate_fat32_image_geometry,
 )
-from src.phoenixFs.fragdrive.image_builder import build_mbr_sector
+from src.phoenixFs.fragdrive.image_builder import (
+    build_fat32_boot_sector,
+    build_mbr_sector,
+)
 from src.phoenixFs.partition.mbr import (
     MbrPartitionEntry,
     parse_mbr_partition_table,
@@ -30,6 +34,16 @@ def _replace_partition_entry(
     return replace(
         geometry,
         partition_entry=replace(geometry.partition_entry, **changes),
+    )
+
+
+def _replace_boot_sector(
+    geometry: Fat32ImageGeometry,
+    **changes: object,
+) -> Fat32ImageGeometry:
+    return replace(
+        geometry,
+        boot_sector=replace(geometry.boot_sector, **changes),
     )
 
 
@@ -327,3 +341,308 @@ def test_build_mbr_sector_accepts_partition_ending_at_disk_boundary():
 
     assert partition_end_byte_offset == geometry.disk_size_bytes
     assert build_mbr_sector(geometry)[510:512] == b"\x55\xAA"
+
+
+def test_build_fat32_boot_sector_writes_exact_default_layout():
+    geometry = calculate_fat32_image_geometry()
+    boot = geometry.boot_sector
+
+    sector = build_fat32_boot_sector(geometry)
+
+    assert len(sector) == boot.bytes_per_sector
+    assert sector[0:3] == b"\xEB\x58\x90"
+    assert sector[3:11] == b"PHOENIX "
+    assert sector[11:13] == boot.bytes_per_sector.to_bytes(
+        2,
+        byteorder="little",
+    )
+    assert sector[13] == boot.sectors_per_cluster
+    assert sector[14:16] == boot.reserved_sector_count.to_bytes(
+        2,
+        byteorder="little",
+    )
+    assert sector[16] == boot.fat_count
+    assert sector[17:19] == b"\x00\x00"
+    assert sector[19:21] == b"\x00\x00"
+    assert sector[21] == 0xF8
+    assert sector[22:24] == b"\x00\x00"
+    assert sector[24:26] == (63).to_bytes(2, byteorder="little")
+    assert sector[26:28] == (255).to_bytes(2, byteorder="little")
+    assert sector[28:32] == geometry.partition_entry.start_lba.to_bytes(
+        4,
+        byteorder="little",
+    )
+    assert sector[32:36] == boot.total_sectors.to_bytes(
+        4,
+        byteorder="little",
+    )
+    assert sector[36:40] == boot.sectors_per_fat.to_bytes(
+        4,
+        byteorder="little",
+    )
+    assert sector[40:42] == b"\x00\x00"
+    assert sector[42:44] == b"\x00\x00"
+    assert sector[44:48] == boot.root_directory_cluster.to_bytes(
+        4,
+        byteorder="little",
+    )
+    assert sector[48:50] == (1).to_bytes(2, byteorder="little")
+    assert sector[50:52] == (6).to_bytes(2, byteorder="little")
+    assert sector[52:64] == bytes(12)
+    assert sector[64] == 0x80
+    assert sector[65] == 0x00
+    assert sector[66] == 0x29
+    assert sector[67:71] == (0x53464850).to_bytes(
+        4,
+        byteorder="little",
+    )
+    assert sector[71:82] == b"PHOENIXFS  "
+    assert sector[82:90] == b"FAT32   "
+    assert sector[90:510] == bytes(420)
+    assert sector[510:512] == b"\x55\xAA"
+
+
+def test_build_fat32_boot_sector_round_trips_through_boot_parser():
+    geometry = calculate_fat32_image_geometry()
+
+    sector = build_fat32_boot_sector(geometry)
+
+    assert parse_fat32_boot_sector(sector) == geometry.boot_sector
+
+
+def test_build_fat32_boot_sector_returns_immutable_bytes():
+    sector = build_fat32_boot_sector(calculate_fat32_image_geometry())
+
+    assert type(sector) is bytes
+
+
+@pytest.mark.parametrize("bytes_per_sector", [512, 1_024, 2_048, 4_096])
+def test_build_fat32_boot_sector_supports_all_fat32_sector_sizes(
+    bytes_per_sector,
+):
+    geometry = calculate_fat32_image_geometry(
+        bytes_per_sector=bytes_per_sector,
+        sectors_per_cluster=1,
+    )
+
+    sector = build_fat32_boot_sector(geometry)
+
+    assert len(sector) == bytes_per_sector
+    assert sector[11:13] == bytes_per_sector.to_bytes(
+        2,
+        byteorder="little",
+    )
+    assert sector[510:512] == b"\x55\xAA"
+    assert sector[512:] == bytes(bytes_per_sector - 512)
+    assert parse_fat32_boot_sector(sector) == geometry.boot_sector
+
+
+@pytest.mark.parametrize("fat_count", [1, 2])
+def test_build_fat32_boot_sector_supports_one_or_two_fats(fat_count):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        fat_count=fat_count,
+    )
+
+    sector = build_fat32_boot_sector(geometry)
+
+    assert sector[16] == fat_count
+    assert parse_fat32_boot_sector(sector) == geometry.boot_sector
+
+
+@pytest.mark.parametrize("bytes_per_sector", [0, 256, 8_192])
+def test_build_fat32_boot_sector_rejects_invalid_bytes_per_sector(
+    bytes_per_sector,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        bytes_per_sector=bytes_per_sector,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error("Invalid bytes per sector."),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+@pytest.mark.parametrize("sectors_per_cluster", [0, 3, 255])
+def test_build_fat32_boot_sector_rejects_invalid_sectors_per_cluster(
+    sectors_per_cluster,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        sectors_per_cluster=sectors_per_cluster,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error("Invalid sectors per cluster."),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+@pytest.mark.parametrize(
+    ("bytes_per_sector", "sectors_per_cluster"),
+    [(512, 128), (1_024, 64), (2_048, 32), (4_096, 16)],
+)
+def test_build_fat32_boot_sector_rejects_cluster_larger_than_32_kib(
+    bytes_per_sector,
+    sectors_per_cluster,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        bytes_per_sector=bytes_per_sector,
+        sectors_per_cluster=sectors_per_cluster,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 cluster size must not exceed 32768 bytes."
+        ),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+@pytest.mark.parametrize("reserved_sector_count", [0, 1, 6])
+def test_build_fat32_boot_sector_rejects_too_few_reserved_sectors(
+    reserved_sector_count,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        reserved_sector_count=reserved_sector_count,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 reserved sector count must be at least 7."
+        ),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+@pytest.mark.parametrize("fat_count", [0, 3, 255])
+def test_build_fat32_boot_sector_rejects_invalid_fat_count(fat_count):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        fat_count=fat_count,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error("FAT count must be 1 or 2."),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+@pytest.mark.parametrize("total_sectors", [0, -1])
+def test_build_fat32_boot_sector_rejects_nonpositive_total_sectors(
+    total_sectors,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        total_sectors=total_sectors,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error("FAT32 total sector count must be positive."),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+def test_build_fat32_boot_sector_rejects_total_sectors_above_u32():
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        total_sectors=MBR_LBA_LIMIT,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 total sector count exceeds the 32-bit field size."
+        ),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+@pytest.mark.parametrize("sectors_per_fat", [0, -1])
+def test_build_fat32_boot_sector_rejects_nonpositive_sectors_per_fat(
+    sectors_per_fat,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        sectors_per_fat=sectors_per_fat,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error("FAT32 sectors per FAT must be positive."),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+def test_build_fat32_boot_sector_rejects_sectors_per_fat_above_u32():
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        sectors_per_fat=MBR_LBA_LIMIT,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 sectors per FAT exceeds the 32-bit field size."
+        ),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+@pytest.mark.parametrize("root_directory_cluster", [0, 1, -1])
+def test_build_fat32_boot_sector_rejects_root_cluster_below_two(
+    root_directory_cluster,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        root_directory_cluster=root_directory_cluster,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 root directory cluster must be at least 2."
+        ),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+@pytest.mark.parametrize("start_lba", [0, -1])
+def test_build_fat32_boot_sector_rejects_nonpositive_partition_start_lba(
+    start_lba,
+):
+    geometry = _replace_partition_entry(
+        calculate_fat32_image_geometry(),
+        start_lba=start_lba,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error("Partition start LBA must be positive."),
+    ):
+        build_fat32_boot_sector(geometry)
+
+
+def test_build_fat32_boot_sector_rejects_hidden_sector_count_above_u32():
+    geometry = _replace_partition_entry(
+        calculate_fat32_image_geometry(),
+        start_lba=MBR_LBA_LIMIT,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 hidden sector count exceeds the 32-bit field size."
+        ),
+    ):
+        build_fat32_boot_sector(geometry)
