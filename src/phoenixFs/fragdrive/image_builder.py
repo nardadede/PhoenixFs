@@ -155,3 +155,46 @@ def build_fat32_fsinfo_sector(
         byteorder="little",
     )
     return bytes(empty_sector)
+
+def build_initial_fat32_table(
+    geometry: Fat32ImageGeometry,
+) -> bytes:
+    """
+    Build one initial FAT32 table for an empty generated volume.
+
+    :param geometry: Calculated FAT32 disk-image geometry.
+    :return: One complete FAT32 table with the root directory allocated.
+    :raises ValueError: If the geometry cannot be represented by the FAT table.
+    """
+    boot = geometry.boot_sector
+    layout = geometry.layout
+    if boot.bytes_per_sector not in (512, 1024, 2048, 4096):
+        raise ValueError("Invalid bytes per sector.")
+    if boot.sectors_per_fat <= 0:
+        raise ValueError("FAT32 sectors per FAT must be positive.")
+    if layout.data_cluster_count <= 0:
+        raise ValueError("FAT32 data cluster count must be positive.")
+    fat_size_bytes = boot.sectors_per_fat * boot.bytes_per_sector
+    entry_capacity = fat_size_bytes // 4
+    required_entries = layout.data_cluster_count + 2
+    if entry_capacity < required_entries:
+        raise ValueError("FAT32 table is too small for the data cluster count.")
+    if boot.root_directory_cluster < 2:
+        raise ValueError("FAT32 root directory cluster must be at least 2.")
+    if boot.root_directory_cluster > layout.data_cluster_count + 1:
+        raise ValueError("FAT32 root directory cluster is outside the data region.")
+    fat_table = bytearray(fat_size_bytes)
+    fat_table[0:4] = (0x0FFFFFF8).to_bytes(
+        4,
+        byteorder="little",
+    )
+    fat_table[4:8] = (0x0FFFFFFF).to_bytes(
+        4,
+        byteorder="little",
+    )
+    root_entry_offset = boot.root_directory_cluster * 4
+    fat_table[root_entry_offset : root_entry_offset + 4]     = (0x0FFFFFFF).to_bytes(
+        4,
+        byteorder="little",
+    )
+    return bytes(fat_table)

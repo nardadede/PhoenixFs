@@ -5,6 +5,10 @@ from dataclasses import replace
 import pytest
 
 from src.phoenixFs.fat32.boot_sector import parse_fat32_boot_sector
+from src.phoenixFs.fat32.fat import (
+    read_fat32_cluster_chain,
+    read_fat32_entry,
+)
 from src.phoenixFs.fragdrive.geometry import (
     Fat32ImageGeometry,
     calculate_fat32_image_geometry,
@@ -12,6 +16,7 @@ from src.phoenixFs.fragdrive.geometry import (
 from src.phoenixFs.fragdrive.image_builder import (
     build_fat32_boot_sector,
     build_fat32_fsinfo_sector,
+    build_initial_fat32_table,
     build_mbr_sector,
 )
 from src.phoenixFs.partition.mbr import (
@@ -46,6 +51,16 @@ def _replace_boot_sector(
     return replace(
         geometry,
         boot_sector=replace(geometry.boot_sector, **changes),
+    )
+
+
+def _replace_layout(
+    geometry: Fat32ImageGeometry,
+    **changes: object,
+) -> Fat32ImageGeometry:
+    return replace(
+        geometry,
+        layout=replace(geometry.layout, **changes),
     )
 
 
@@ -734,3 +749,203 @@ def test_build_fat32_fsinfo_sector_rejects_missing_fsinfo_reserved_sector(
         ),
     ):
         build_fat32_fsinfo_sector(geometry)
+
+
+def test_build_initial_fat32_table_has_geometry_only_signature():
+    parameters = inspect.signature(
+        build_initial_fat32_table
+    ).parameters
+
+    assert tuple(parameters) == ("geometry",)
+
+
+def test_build_initial_fat32_table_writes_exact_default_layout():
+    geometry = calculate_fat32_image_geometry()
+    boot = geometry.boot_sector
+    layout = geometry.layout
+    fat_size_bytes = boot.sectors_per_fat * boot.bytes_per_sector
+    expected = bytearray(fat_size_bytes)
+    expected[0:4] = (0x0FFFFFF8).to_bytes(4, byteorder="little")
+    expected[4:8] = (0x0FFFFFFF).to_bytes(4, byteorder="little")
+    root_entry_offset = boot.root_directory_cluster * 4
+    expected[root_entry_offset : root_entry_offset + 4] = (
+        0x0FFFFFFF
+    ).to_bytes(4, byteorder="little")
+
+    fat_table = build_initial_fat32_table(geometry)
+
+    assert type(fat_table) is bytes
+    assert len(fat_table) == fat_size_bytes
+    assert fat_table == bytes(expected)
+    valid_entries_end = (layout.data_cluster_count + 2) * 4
+    assert fat_table[valid_entries_end:] == bytes(
+        fat_size_bytes - valid_entries_end
+    )
+
+
+@pytest.mark.parametrize("bytes_per_sector", [512, 1_024, 2_048, 4_096])
+def test_build_initial_fat32_table_supports_all_fat32_sector_sizes(
+    bytes_per_sector,
+):
+    geometry = calculate_fat32_image_geometry(
+        bytes_per_sector=bytes_per_sector,
+        sectors_per_cluster=1,
+    )
+    boot = geometry.boot_sector
+    layout = geometry.layout
+
+    fat_table = build_initial_fat32_table(geometry)
+
+    assert type(fat_table) is bytes
+    assert len(fat_table) == boot.sectors_per_fat * bytes_per_sector
+    assert fat_table[0:4] == b"\xF8\xFF\xFF\x0F"
+    assert fat_table[4:8] == b"\xFF\xFF\xFF\x0F"
+    root_entry_offset = boot.root_directory_cluster * 4
+    assert fat_table[root_entry_offset : root_entry_offset + 4] == (
+        b"\xFF\xFF\xFF\x0F"
+    )
+    valid_entries_end = (layout.data_cluster_count + 2) * 4
+    assert fat_table[valid_entries_end:] == bytes(
+        len(fat_table) - valid_entries_end
+    )
+
+
+def test_build_initial_fat32_table_supports_nondefault_root_cluster():
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        root_directory_cluster=7,
+    )
+
+    fat_table = build_initial_fat32_table(geometry)
+    disk_data = bytes(geometry.layout.fat_start_byte_offset) + fat_table
+
+    assert read_fat32_entry(
+        disk_data,
+        geometry.layout,
+        cluster_number=2,
+    ) == 0
+    assert read_fat32_entry(
+        disk_data,
+        geometry.layout,
+        cluster_number=7,
+    ) == 0x0FFFFFFF
+    assert read_fat32_cluster_chain(
+        disk_data,
+        geometry.layout,
+        first_cluster=7,
+    ) == (7,)
+
+
+def test_build_initial_fat32_table_accepts_last_data_cluster_as_root():
+    geometry = calculate_fat32_image_geometry()
+    last_cluster = geometry.layout.data_cluster_count + 1
+    geometry = _replace_boot_sector(
+        geometry,
+        root_directory_cluster=last_cluster,
+    )
+
+    fat_table = build_initial_fat32_table(geometry)
+
+    last_entry_offset = last_cluster * 4
+    assert fat_table[last_entry_offset : last_entry_offset + 4] == (
+        0x0FFFFFFF
+    ).to_bytes(4, byteorder="little")
+
+
+@pytest.mark.parametrize("bytes_per_sector", [0, 256, 8_192])
+def test_build_initial_fat32_table_rejects_invalid_bytes_per_sector(
+    bytes_per_sector,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        bytes_per_sector=bytes_per_sector,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error("Invalid bytes per sector."),
+    ):
+        build_initial_fat32_table(geometry)
+
+
+@pytest.mark.parametrize("sectors_per_fat", [0, -1])
+def test_build_initial_fat32_table_rejects_nonpositive_sectors_per_fat(
+    sectors_per_fat,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        sectors_per_fat=sectors_per_fat,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error("FAT32 sectors per FAT must be positive."),
+    ):
+        build_initial_fat32_table(geometry)
+
+
+@pytest.mark.parametrize("data_cluster_count", [0, -1])
+def test_build_initial_fat32_table_rejects_nonpositive_data_cluster_count(
+    data_cluster_count,
+):
+    geometry = _replace_layout(
+        calculate_fat32_image_geometry(),
+        data_cluster_count=data_cluster_count,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 data cluster count must be positive."
+        ),
+    ):
+        build_initial_fat32_table(geometry)
+
+
+def test_build_initial_fat32_table_rejects_insufficient_entry_capacity():
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        sectors_per_fat=1,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 table is too small for the data cluster count."
+        ),
+    ):
+        build_initial_fat32_table(geometry)
+
+
+@pytest.mark.parametrize("root_directory_cluster", [-1, 0, 1])
+def test_build_initial_fat32_table_rejects_root_cluster_below_two(
+    root_directory_cluster,
+):
+    geometry = _replace_boot_sector(
+        calculate_fat32_image_geometry(),
+        root_directory_cluster=root_directory_cluster,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 root directory cluster must be at least 2."
+        ),
+    ):
+        build_initial_fat32_table(geometry)
+
+
+def test_build_initial_fat32_table_rejects_root_cluster_after_data_region():
+    geometry = calculate_fat32_image_geometry()
+    geometry = _replace_boot_sector(
+        geometry,
+        root_directory_cluster=geometry.layout.data_cluster_count + 2,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=_exact_error(
+            "FAT32 root directory cluster is outside the data region."
+        ),
+    ):
+        build_initial_fat32_table(geometry)
