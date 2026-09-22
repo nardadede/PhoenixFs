@@ -1,0 +1,38 @@
+name: Context Runtime Benchmark Snapshot
+
+on:
+  push:
+    branches:
+      - context-runtime-benchmark-snapshot
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out exact benchmark commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b838741b44df6859df3fd73491992fadc3baab5d
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create exact Git bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "b838741b44df6859df3fd73491992fadc3baab5d"
+          git branch context-runtime-benchmark-base HEAD
+          git bundle create repository.bundle context-runtime-benchmark-base
+          git bundle verify repository.bundle
+
+      - name: Upload exact repository bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phoenixfs-exact-bundle
+          path: repository.bundle
+          if-no-files-found: error
+          retention-days: 1
