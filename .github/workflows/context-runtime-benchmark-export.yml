@@ -1,0 +1,50 @@
+name: Context Runtime Benchmark Export
+
+on:
+  push:
+    branches:
+      - benchmark-export-20260922
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE_COMMIT: b838741b44df6859df3fd73491992fadc3baab5d
+      BASE_TREE: 0087ccaaf9c6faa8098b82a3ff13f8fcc506594a
+      CASE_ID: phoenixfs-fsinfo-sector
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify and bundle frozen commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git cat-file -e "${BASE_COMMIT}^{commit}"
+          git checkout --detach "${BASE_COMMIT}"
+          test "$(git rev-parse HEAD)" = "${BASE_COMMIT}"
+          test "$(git rev-parse 'HEAD^{tree}')" = "${BASE_TREE}"
+          test -z "$(git status --porcelain=v1 --untracked-files=normal)"
+          mkdir -p benchmark-export
+          git tag -f context-runtime-benchmark-base "${BASE_COMMIT}"
+          git bundle create "benchmark-export/${CASE_ID}.bundle" context-runtime-benchmark-base
+          git bundle verify "benchmark-export/${CASE_ID}.bundle"
+          sha256sum "benchmark-export/${CASE_ID}.bundle" > "benchmark-export/${CASE_ID}.sha256"
+          printf '{"schemaVersion":1,"caseId":"%s","baseCommit":"%s","baseTree":"%s"}\n' \
+            "${CASE_ID}" "${BASE_COMMIT}" "${BASE_TREE}" > "benchmark-export/${CASE_ID}.json"
+
+      - name: Upload frozen bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: context-runtime-benchmark-phoenixfs-fsinfo-sector
+          path: benchmark-export/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
