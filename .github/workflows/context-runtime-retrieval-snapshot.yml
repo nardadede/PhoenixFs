@@ -1,0 +1,55 @@
+name: Context Runtime Retrieval Snapshot
+
+on:
+  push:
+    branches:
+      - context-runtime-retrieval-snapshot
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out frozen historical commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: b838741b44df6859df3fd73491992fadc3baab5d
+          fetch-depth: 1
+          persist-credentials: false
+          path: target
+
+      - name: Verify and archive exact worktree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C target rev-parse HEAD)" = "b838741b44df6859df3fd73491992fadc3baab5d"
+          test "$(git -C target rev-parse 'HEAD^{tree}')" = "0087ccaaf9c6faa8098b82a3ff13f8fcc506594a"
+          test -z "$(git -C target status --porcelain=v1 --untracked-files=all)"
+          tar --format=posix -czf phoenixfs-fsinfo-sector.snapshot.tgz -C target .
+          sha256sum phoenixfs-fsinfo-sector.snapshot.tgz > phoenixfs-fsinfo-sector.snapshot.tgz.sha256
+          cat > phoenixfs-fsinfo-sector.snapshot.json <<'JSON'
+          {
+            "schemaVersion": 1,
+            "caseId": "phoenixfs-fsinfo-sector",
+            "repository": "nardadede/PhoenixFs",
+            "head": "b838741b44df6859df3fd73491992fadc3baab5d",
+            "tree": "0087ccaaf9c6faa8098b82a3ff13f8fcc506594a",
+            "targetMutationPerformed": false
+          }
+          JSON
+
+      - name: Upload exact snapshot
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: phoenixfs-fsinfo-sector-exact-snapshot
+          path: |
+            phoenixfs-fsinfo-sector.snapshot.tgz
+            phoenixfs-fsinfo-sector.snapshot.tgz.sha256
+            phoenixfs-fsinfo-sector.snapshot.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
