@@ -198,3 +198,21 @@ def build_initial_fat32_table(
         byteorder="little",
     )
     return bytes(fat_table)
+
+def build_empty_fat32_image(geometry: Fat32ImageGeometry) -> bytes:
+    """Assemble a blank MBR disk using geometry from calculate_fat32_image_geometry."""
+    mbr = build_mbr_sector(geometry)
+    boot = build_fat32_boot_sector(geometry)
+    fsinfo = build_fat32_fsinfo_sector(geometry)
+    fat = build_initial_fat32_table(geometry)
+    disk = bytearray(geometry.disk_size_bytes)
+    disk[:len(mbr)] = mbr
+    volume_start = geometry.layout.volume_start_byte_offset
+    for sector in (0, 6):
+        start = volume_start + sector * len(boot)
+        disk[start:start + len(boot)] = boot
+        disk[start + len(boot):start + 2 * len(boot)] = fsinfo
+    for index in range(geometry.boot_sector.fat_count):
+        start = geometry.layout.fat_start_byte_offset + index * len(fat)
+        disk[start:start + len(fat)] = fat
+    return bytes(disk)

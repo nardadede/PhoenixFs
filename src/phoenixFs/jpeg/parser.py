@@ -528,22 +528,19 @@ def find_scan_end(
     if scan_start < 0 or scan_start > len(data):
         raise ValueError("Scan start is out of bounds.")
     current_offset = scan_start
-    while current_offset < len(data):
-        if data[current_offset]!= 0xFF:
-            current_offset = current_offset + 1
-            continue
-        elif data[current_offset] == 0xFF and current_offset + 1 >= len(data):
+    while True:
+        current_offset = data.find(b"\xff", current_offset)
+        if current_offset < 0:
+            break
+        if current_offset + 1 == len(data):
             raise EOFError("Incomplete marker at end of scan data.")
-        elif data[current_offset] == 0xFF and data[current_offset + 1] == 0x00:
-            current_offset = current_offset + 2
-            continue
-        elif data[current_offset] == 0xFF and data[current_offset + 1] in range(0xD0, 0xD7 + 1):
-            current_offset = current_offset + 2
-            continue
-        elif data[current_offset] == 0xFF and data[current_offset + 1] == 0xFF:
-            current_offset = current_offset + 1
-            continue
-        return current_offset
+        code = data[current_offset + 1]
+        if code == 0 or 0xD0 <= code <= 0xD7:
+            current_offset += 2
+        elif code == 0xFF:
+            current_offset += 1
+        else:
+            return current_offset
     raise EOFError("JPEG scan end marker was not found.")
 
 

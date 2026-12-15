@@ -25,7 +25,8 @@ def calculate_fat32_layout(
     if volume_start_byte_offset < 0:
         raise ValueError("Volume start byte offset must not be negative.")
     cluster_size_bytes = boot_sector.bytes_per_sector * boot_sector.sectors_per_cluster
-    fat_start_byte_offset = volume_start_byte_offset + boot_sector.reserved_sector_count * boot_sector.bytes_per_sector
+    fat_sector = boot_sector.reserved_sector_count + boot_sector.active_fat * boot_sector.sectors_per_fat
+    fat_start_byte_offset = volume_start_byte_offset + fat_sector * boot_sector.bytes_per_sector
     fat_region_sector_count = boot_sector.fat_count * boot_sector.sectors_per_fat
     first_data_sector = boot_sector.reserved_sector_count + fat_region_sector_count
     if first_data_sector >= boot_sector.total_sectors:

@@ -13,6 +13,7 @@ class Fat32BootSector:
     total_sectors: int
     sectors_per_fat: int
     root_directory_cluster: int
+    active_fat: int = 0
 
 def parse_fat32_boot_sector(data: bytes) -> Fat32BootSector:
     """
@@ -36,6 +37,8 @@ def parse_fat32_boot_sector(data: bytes) -> Fat32BootSector:
     sectors_per_fat_16 = int.from_bytes(data[22:24], byteorder="little")
     total_sectors = int.from_bytes(data[32:36], byteorder="little")
     sectors_per_fat = int.from_bytes(data[36:40], byteorder="little")
+    flags = int.from_bytes(data[40:42], byteorder="little")
+    active_fat = flags & 0x0F if flags & 0x80 else 0
     file_system_version = int.from_bytes(data[42:44], byteorder="little")
     root_directory_cluster = int.from_bytes(data[44:48], byteorder="little")
 
@@ -47,6 +50,8 @@ def parse_fat32_boot_sector(data: bytes) -> Fat32BootSector:
         raise ValueError("Reserved sector count must be positive.")
     if fat_count not in (1, 2):
         raise ValueError("FAT count must be 1 or 2.")
+    if active_fat >= fat_count:
+        raise ValueError("Active FAT index exceeds the FAT count.")
     if root_entry_count != 0:
         raise ValueError("FAT32 root entry count must be zero.")
     if total_sectors_16 != 0:
@@ -69,7 +74,8 @@ def parse_fat32_boot_sector(data: bytes) -> Fat32BootSector:
         fat_count=fat_count,
         total_sectors=total_sectors,
         sectors_per_fat=sectors_per_fat,
-        root_directory_cluster=root_directory_cluster
+        root_directory_cluster=root_directory_cluster,
+        active_fat=active_fat,
     )
 
 def read_fat32_partition_boot_sector(
